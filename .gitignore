@@ -1,0 +1,18 @@
+# Build output
+x64/
+Release/
+Debug/
+.vs/
+*.user
+*.obj
+*.exe
+*.zip
+
+# Fetched by tools/get_sdk.ps1 from the POEFixer repositories
+/POEFixer/
+/Directory.Build.props
+/Directory.Build.targets
+
+# A player's own data
+config/
+*.log
