@@ -99,6 +99,7 @@
     <ClInclude Include="src\PlanWorker.h" />
     <ClInclude Include="src\RecipePanel.h" />
     <ClInclude Include="src\Wire.h" />
+    <ClInclude Include="src\Sites.h" />
     <ClInclude Include="src\Reroll.h" />
     <ClInclude Include="src\RuneIcons.h" />
     <ClInclude Include="src\RuneModel.h" />

@@ -74,5 +74,15 @@
   "settings_hint_tip": "Frames the recipe the plan wants when the game's list of runeshape combinations is open.",
   "settings_route_color": "Route color",
   "settings_route_color_tip": "The chain on the map, the rings on the ground and the frame in the game's window.",
-  "panel_missed": "Charge {charge} does not reach its remnant: take it back and set it inside the marked spot"
+  "panel_missed": "Charge {charge} does not reach its remnant: take it back and set it inside the marked spot",
+  "panel_other_new": "Another expedition here: {count} remnants. Walk to it for its plan",
+  "panel_other_placed": "Another expedition: {count} remnants, {placed} charges placed, not blown up yet",
+  "panel_other_fired": "Another expedition: {count} remnants, blown up",
+  "panel_nearest": "There is more than one expedition here: this is the plan of the nearest",
+  "panel_come_near": "Walk to an expedition: its plan appears once its detonator is near",
+  "panel_alone": "Remnant standing alone: {reward}",
+  "panel_alone_reroll": "reroll: a random recipe is better in {share} cases of 100",
+  "map_other": "Expedition: {count}",
+  "map_alone": "Alone",
+  "panel_skipped_shared": "Outside this chain: {count}. The expedition beside it may take them"
 }
