@@ -575,6 +575,26 @@ static void TestRecordedLogbook(const char* tableFile, const char* groundFile) {
             while (!rank.Step(10)) {}
             std::printf("   reroll at entry: better than %.0f of 100\n", rank.Share() * 100.0);
         }
+        // The leeway drawn on the ground: a charge set at its edge, in any direction, still sets off
+        // the same remnants and is still in reach of the charges beside it.
+        {
+            int bad = 0, tight = 0, spots = 0;
+            for (size_t c = 0; c < wary.charges.size(); ++c) {
+                float most = 0.0f;
+                for (int k = 0; k < 24; ++k) {
+                    const float a = 6.2831853f * static_cast<float>(k) / 24.0f, d = Leeway(real, wary, c, a, 9.0f);
+                    most = (std::max)(most, d);
+                    const Point p{ wary.charges[c].at.x + std::cos(a) * d, wary.charges[c].at.y + std::sin(a) * d };
+                    for (int r : wary.charges[c].remnants) bad += Dist(p, { told[static_cast<size_t>(r)].x, told[static_cast<size_t>(r)].y }) > real.radius ? 1 : 0;
+                    bad += Dist(c ? wary.charges[c - 1].at : real.detonator, p) > real.link + 0.01f ? 1 : 0;
+                    if (c + 1 < wary.charges.size()) bad += Dist(p, wary.charges[c + 1].at) > real.link + 0.01f ? 1 : 0;
+                }
+                ++spots;
+                tight += most < 2.0f ? 1 : 0;
+            }
+            CHECK(bad == 0);
+            std::printf("   leeway: %d of %d charges have less than 2 cells in every direction\n", tight, spots);
+        }
         // Every recipe open to choose: what the width of the search is worth.
         {
             RouteInput open = real;

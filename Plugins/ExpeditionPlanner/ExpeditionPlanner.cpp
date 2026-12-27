@@ -1290,7 +1290,23 @@ private:
         // stays unless the search finds one clearly worth more.
         m_ranking.reset();
         if (m_outlookNext <= m_outlooks.size()) m_outlookNext = 0;   // it was under way over what was shown
-        m_onTrack = InputKey(m_planInput, false) == m_shownStill && OnTrack(m_planInput);
+        const uint64_t still = InputKey(m_planInput, false);
+        m_onTrack = still == m_shownStill && OnTrack(m_planInput, m_route);
+        // A better chain that was left because a charge did not stand where it had to: when that
+        // charge is taken back it holds again, and comes back at once.
+        if (m_spare && m_spareStill == still && (!m_onTrack || m_spare->worth > m_route.worth) && OnTrack(m_planInput, *m_spare)) {
+            m_route = std::move(*m_spare);
+            m_shown = m_spareShown;
+            m_shownStill = still;
+            m_spare.reset();
+            m_onTrack = m_hasRoute = true;
+            m_outlookNext = 0;
+            m_ranking.reset();
+            ReadHeights();
+            Line("BACK", { { "placed", EP::Num(static_cast<long long>(m_planInput.placed.size())) }, { "worth", EP::Fixed(m_route.worth, 1) } });
+            LogPlan();
+        }
+        m_missed = m_onTrack ? 0 : Missed(m_planInput);
         if (m_onTrack) {
             m_route.toPlace = 0;
             for (size_t i = 0; i < m_route.charges.size(); ++i) {
@@ -1320,15 +1336,15 @@ private:
     // The chain shown is being placed as planned, and still can be: every charge placed stands
     // where the plan had it (near enough to reach what it was to reach), the next one is within
     // a link of the last, and the charges left suffice.
-    bool OnTrack(const XP::RouteInput& in) const {
-        if (!m_hasRoute || in.placed.size() > m_route.charges.size()) return false;
-        if (static_cast<int>(m_route.charges.size() - in.placed.size()) > in.charges) return false;
+    bool OnTrack(const XP::RouteInput& in, const XP::Route& route) const {
+        if (!m_hasRoute || in.placed.size() > route.charges.size()) return false;
+        if (static_cast<int>(route.charges.size() - in.placed.size()) > in.charges) return false;
         std::vector<char> off(in.remnants.size(), 0);   // set off by a charge before
         for (size_t i = 0; i < in.placed.size(); ++i) {
-            if (XP::Dist(in.placed[i], m_route.charges[i].at) > 10.0f) return false;
+            if (XP::Dist(in.placed[i], route.charges[i].at) > 10.0f) return false;
             // Where it stands it sets off what the plan has it set off: no less, and no more
             // (a remnant meant for later that goes off now is another chain).
-            const std::vector<int>& planned = m_route.charges[i].remnants;
+            const std::vector<int>& planned = route.charges[i].remnants;
             size_t hit = 0;
             for (size_t r = 0; r < in.remnants.size(); ++r) {
                 if (off[r] || in.spent[r] || in.remnants[r].options.empty()) continue;
@@ -1339,8 +1355,8 @@ private:
             }
             if (hit != planned.size()) return false;
         }
-        if (!in.placed.empty() && in.placed.size() < m_route.charges.size()) {
-            const XP::Point from = in.placed.back(), to = m_route.charges[in.placed.size()].at;
+        if (!in.placed.empty() && in.placed.size() < route.charges.size()) {
+            const XP::Point from = in.placed.back(), to = route.charges[in.placed.size()].at;
             for (const auto& [a, b] : m_accepted)   // the game took this very link before
                 if (XP::Dist(a, from) < 0.6f && XP::Dist(b, to) < 0.6f) return true;
             const float wire = XP::WireLength(GroundCells(), from, to, in.link);
@@ -1415,6 +1431,12 @@ private:
                            { "found", EP::Fixed(fresh.worth, 1) } });
             return;
         }
+        // The chain given up is kept by, when it was worth more (see MaybeReplan).
+        if (m_hasRoute && m_shownStill == still && m_route.worth > fresh.worth && (!m_spare || m_spareStill != still || m_route.worth > m_spare->worth)) {
+            m_spare = m_route;
+            m_spareShown = m_shown;
+            m_spareStill = still;
+        }
         m_route = std::move(fresh);
         m_shown = m_planInput;
         m_shown.walkable = nullptr;
@@ -1425,10 +1447,35 @@ private:
         m_ranking.reset();
         m_outlookTold = true;
         m_rank = -1.0;
+        ReadHeights();
+        LogPlan();
+    }
+
+    void ReadHeights() {
         m_chargeHeights.clear();
         for (const XP::ChargePlan& c : m_route.charges)
             m_chargeHeights.push_back(ctx()->Terrain.GetTerrainHeight(static_cast<int>(std::floor(c.at.x)), static_cast<int>(std::floor(c.at.y))));
-        LogPlan();
+    }
+
+    // The number of the newest charge when it does not reach a remnant it was planned for (0: it does).
+    int Missed(const XP::RouteInput& in) const {
+        const size_t n = in.placed.size();
+        if (!m_hasRoute || n == 0 || n > m_route.charges.size()) return m_missed;
+        const XP::ChargePlan& c = m_route.charges[n - 1];
+        if (c.placed) return m_missed;   // looked at before
+        if (XP::Dist(in.placed[n - 1], c.at) > 40.0f) return 0;   // another way was chosen
+        for (int r : c.remnants) {
+            const XP::Remnant& rem = m_shown.remnants[static_cast<size_t>(r)];
+            if (XP::Dist(in.placed[n - 1], { rem.x, rem.y }) > in.radius) {
+                TellMissed(n, rem.id, XP::Dist(in.placed[n - 1], { rem.x, rem.y }) - in.radius);
+                return static_cast<int>(n);
+            }
+        }
+        return 0;
+    }
+
+    void TellMissed(size_t n, uint32_t id, float by) const {
+        EP::AppendLine(m_pending, Ms(), "MISSED", { { "charge", EP::Num(static_cast<long long>(n)) }, { "id", EP::Num(id) }, { "by", EP::Fixed(by, 1) } });
     }
 
     void LogPlan() {
@@ -1451,6 +1498,7 @@ private:
                          { "at", Pair(c.at) },
                          { "placed", c.placed ? "1" : "0" },
                          { "remnants", ids },
+                         { "room", EP::Fixed(c.room, 1) },
                          { "wisps", EP::Num(c.avoided) } });
         }
         for (const XP::RemnantPlan& r : m_route.remnants) {
@@ -1582,15 +1630,23 @@ private:
             int n = 0;
             for (int k = 0; k < 48; ++k) {
                 const float a = 6.2831853f * static_cast<float>(k) / 48.0f;
+                const float r = cells > 0.0f ? cells : m_leeway[static_cast<size_t>(k)];   // 0: the area of leeway
                 float sx = 0, sy = 0;
-                if (!ctx()->Render.WorldToScreen((c.x + std::cos(a) * cells) * m_conv, (c.y + std::sin(a) * cells) * m_conv, m_playerZ, sx, sy)) return;
+                if (!ctx()->Render.WorldToScreen((c.x + std::cos(a) * r) * m_conv, (c.y + std::sin(a) * r) * m_conv, m_playerZ, sx, sy)) return;
                 points[n++] = ImVec2(sx, sy);
             }
             ImGui::GetBackgroundDrawList()->AddPolyline(points, n, kEdge, ImDrawFlags_Closed, thickness + 2.5f);
             ImGui::GetBackgroundDrawList()->AddPolyline(points, n, color, ImDrawFlags_Closed, thickness);
         };
         ring(m_shown.radius, RouteColor(0.7f), 2.0f);
-        ring(4.0f, RouteColor(1.0f), 3.5f);
+        // Where the charge may stand: anywhere inside, the rest of the chain holds.
+        if (m_leewayOf != next || XP::Dist(m_leewayAt, c) > 0.01f) {
+            m_leewayOf = next;
+            m_leewayAt = c;
+            for (int k = 0; k < 48; ++k)
+                m_leeway[static_cast<size_t>(k)] = (std::max)(1.5f, XP::Leeway(m_shown, m_route, next, 6.2831853f * static_cast<float>(k) / 48.0f, 9.0f));
+        }
+        ring(0.0f, RouteColor(1.0f), 3.5f);
         float sx = 0, sy = 0;
         if (!ctx()->Render.WorldToScreen(c.x * m_conv, c.y * m_conv, m_playerZ, sx, sy)) return;
         const std::string text = I18n::TrF("world_place", { { "number", Fmt("%d", static_cast<int>(next + 1)) } });
@@ -1708,6 +1764,10 @@ private:
             }
             ImGui::PopID();
         }
+        if (m_missed > 0 && !m_fired) {
+            ImGui::Separator();
+            ImGui::TextColored(colors.Error, "%s", I18n::TrF("panel_missed", { { "charge", Fmt("%d", m_missed) } }).c_str());
+        }
         if (!m_route.skipped.empty() || m_route.avoided > 0) ImGui::Separator();
         if (!m_route.skipped.empty())
             ImGui::TextColored(colors.Error, "%s", I18n::TrF("panel_skipped", { { "count", Fmt("%d", static_cast<int>(m_route.skipped.size())) } }).c_str());
@@ -1784,6 +1844,8 @@ private:
     void ResetArea() {
         m_ids.Clear();
         m_worker.Drop();
+        m_spare.reset();
+        m_missed = 0;
         m_charges.clear();
         m_takenBack.clear();
         m_accepted.clear();
@@ -1979,6 +2041,13 @@ private:
     int m_modLinkPct = 0, m_modRadiusPct = 0;
 
     // The plan.
+    std::array<float, 48> m_leeway{};                    // round the next charge, by direction
+    size_t m_leewayOf = static_cast<size_t>(-1);
+    XP::Point m_leewayAt;
+    std::optional<XP::Route> m_spare;                    // a better chain given up for a charge off its spot
+    XP::RouteInput m_spareShown;
+    uint64_t m_spareStill = 0;
+    int m_missed = 0;                                    // the charge that does not reach its remnant (0: none)
     XP::PlanWorker m_worker;                             // the search (over m_planInput)
     XP::RouteInput m_planInput, m_shown;                 // being searched; what m_route was found for
     XP::Route m_route;
@@ -1994,7 +2063,7 @@ private:
     bool m_inputWanted = false, m_panelDetached = false;
 
     EP::LineFile m_log;
-    std::string m_pending;
+    mutable std::string m_pending;
     double m_partMs[6] = {};
     double m_sessionStart = 0.0, m_now = 0.0;
     double m_lastScan = -1.0, m_scanEvery = kScanEverySec, m_scanCost = 0.0, m_lastScanMs = 0.0;
@@ -2018,6 +2087,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.6.0",
+    "0.7.0",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

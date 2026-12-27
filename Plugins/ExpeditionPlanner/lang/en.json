@@ -32,7 +32,7 @@
   "settings_show_map": "Chain on the map",
   "settings_show_map_tip": "The charges to place, numbered, with what each reaches, and the remnants' place in the order. On the large map or the minimap, whichever is open.",
   "settings_show_world": "Next charge in the world",
-  "settings_show_world_tip": "A ring on the ground where the next charge goes, and the area it will reach.",
+  "settings_show_world_tip": "The small outline on the ground: set the next charge anywhere inside it. The large ring is what it will reach.",
   "settings_avoid_wisps": "Keep blasts away from wisp traps",
   "settings_avoid_wisps_tip": "The route places charges so that no blast reaches an Azmeri wisp trap. A remnant that cannot be set off without one is left out unless it is worth a lot.",
   "settings_runes": "Rune tiers",
@@ -72,5 +72,6 @@
   "settings_hint": "Mark the recipe in the game's window",
   "settings_hint_tip": "Frames the recipe the plan wants when the game's list of runeshape combinations is open.",
   "settings_route_color": "Route color",
-  "settings_route_color_tip": "The chain on the map, the rings on the ground and the frame in the game's window."
+  "settings_route_color_tip": "The chain on the map, the rings on the ground and the frame in the game's window.",
+  "panel_missed": "Charge {charge} does not reach its remnant: take it back and set it inside the marked spot"
 }

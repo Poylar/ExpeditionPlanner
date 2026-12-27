@@ -61,6 +61,7 @@ struct ChargePlan {
     bool placed = false;
     std::vector<int> remnants;                // set off by it
     int avoided = 0;                          // how many of RouteInput::avoid it reaches
+    float room = 0.0f;                        // how far off it may be set and still set off the same remnants
     std::vector<Point> wire;                  // from the charge before it, with its corners (to place only)
 };
 
@@ -82,6 +83,43 @@ struct Route {
     int toPlace = 0;
     int avoided = 0;                          // reached by the charges still to place
 };
+
+// How far from its spot, towards `angle`, the charge `c` of a route may stand and the rest of the
+// route still hold: the same remnants go off, and the wires from the charge before and to the one
+// after are long enough. At most `most` cells.
+inline float Leeway(const RouteInput& in, const Route& route, size_t c, float angle, float most) {
+    const Point spot = route.charges[c].at;
+    const auto wire = [&](Point a, const ChargePlan& to) {
+        float length = 0.0f;
+        for (size_t i = 1; i < to.wire.size(); ++i) length += Dist(to.wire[i - 1], to.wire[i]);
+        const float straight = Dist(a, to.at);
+        length = (std::max)(length, straight);
+        return in.link - 0.5f - length - WireSlack(length, straight) * 0.6f;   // what is left of the link
+    };
+    const Point before = c ? route.charges[c - 1].at : in.detonator;
+    const float spareBefore = wire(before, route.charges[c]), farBefore = Dist(before, spot);
+    const bool next = c + 1 < route.charges.size();
+    const Point after = next ? route.charges[c + 1].at : spot;
+    const float spareAfter = next ? wire(spot, route.charges[c + 1]) : 0.0f, farAfter = Dist(spot, after);
+    std::vector<char> gone(in.remnants.size(), 0), mine(in.remnants.size(), 0);
+    for (size_t i = 0; i <= c; ++i)
+        for (int r : route.charges[i].remnants) (i < c ? gone : mine)[static_cast<size_t>(r)] = 1;
+    float reach = 0.0f;
+    for (float d = 0.5f; d <= most; d += 0.5f) {
+        const Point p{ spot.x + std::cos(angle) * d, spot.y + std::sin(angle) * d };
+        if (Dist(before, p) - farBefore > (std::max)(0.0f, spareBefore)) break;
+        if (next && Dist(p, after) - farAfter > (std::max)(0.0f, spareAfter)) break;
+        bool same = true;
+        for (size_t r = 0; r < in.remnants.size() && same; ++r) {
+            if (gone[r] || (r < in.spent.size() && in.spent[r]) || in.remnants[r].options.empty()) continue;
+            const float away = Dist(p, { in.remnants[r].x, in.remnants[r].y });
+            same = mine[r] ? away <= in.radius - 0.5f : away >= in.radius + 0.5f;
+        }
+        if (!same) break;
+        reach = d;
+    }
+    return reach;
+}
 
 class RoutePlanner {
 public:
@@ -207,6 +245,7 @@ public:
 private:
     static constexpr size_t kMaxStates = 80000;
     static constexpr size_t kBeam = 1000;        // chains of one length that are grown further
+    static constexpr float kMostRoom = 10.0f;    // more than this is not asked of a player's hand
     static constexpr size_t kMostWays = 20000;
     static constexpr int kBranches = 3;          // recipes tried for the remnant a leg aims at
 
@@ -572,6 +611,66 @@ private:
         m_states.push_back(std::move(s));
     }
 
+    // How far off a spot for the charge `c` may be missed: the least that one of its remnants is
+    // inside its blast, or one that is to go off later (or never) is outside it.
+    float RoomAt(size_t c, Point p, const std::vector<int>& chargeOf) const {
+        float room = kMostRoom;
+        for (int j = 0; j < m_n; ++j) {
+            const Remnant& r = m_in.remnants[static_cast<size_t>(j)];
+            if (!m_live[static_cast<size_t>(j)]) continue;
+            const int by = chargeOf[static_cast<size_t>(j)];
+            if (by >= 0 && by < static_cast<int>(c)) continue;   // gone by then
+            const float d = Dist(p, { r.x, r.y });
+            room = (std::min)(room, by == static_cast<int>(c) ? m_in.radius - d : d - m_in.radius);
+        }
+        return room;
+    }
+
+    // The wire between two spots of the finished route holds, as the game lays it.
+    bool Holds(Point a, Point b) const {
+        const float straight = Dist(a, b);
+        if (straight > m_in.link - 2.0f) return false;
+        if (!m_in.walkable) return true;
+        const float wire = WireLength(m_in.walkable, a, b, m_in.link);
+        return wire + WireSlack(wire, straight) <= m_in.link - 1.0f;
+    }
+
+    // The search puts a charge where a full link ends, which may leave its remnant just inside the
+    // blast: set a few cells off it misses. Each charge is moved, as far as its two wires allow,
+    // to where it may be missed by more.
+    void Settle(Route& route) const {
+        std::vector<int> chargeOf(static_cast<size_t>(m_n), -1);
+        for (size_t c = 0; c < route.charges.size(); ++c)
+            for (int r : route.charges[c].remnants) chargeOf[static_cast<size_t>(r)] = static_cast<int>(c);
+        for (int pass = 0; pass < 3; ++pass)
+            for (size_t c = 0; c < route.charges.size(); ++c) {
+                ChargePlan& charge = route.charges[c];
+                charge.room = RoomAt(c, charge.at, chargeOf);
+                if (charge.placed) continue;
+                const Point before = c ? route.charges[c - 1].at : m_in.detonator;
+                for (float step = 6.0f; step >= 1.5f && charge.room < kMostRoom;) {
+                    Point best = charge.at;
+                    float bestRoom = charge.room + 0.25f;
+                    for (int k = 0; k < 8; ++k) {
+                        const float a = 0.785398f * static_cast<float>(k);
+                        Point p{ charge.at.x + std::cos(a) * step, charge.at.y + std::sin(a) * step };
+                        if (!Snap(p)) continue;
+                        const float room = RoomAt(c, p, chargeOf);
+                        if (room <= bestRoom || Avoided(p) > charge.avoided || !Holds(before, p)) continue;
+                        if (c + 1 < route.charges.size() && !Holds(p, route.charges[c + 1].at)) continue;
+                        best = p;
+                        bestRoom = room;
+                    }
+                    if (bestRoom > charge.room + 0.25f) {
+                        charge.at = best;
+                        charge.room = bestRoom;
+                    } else {
+                        step *= 0.5f;
+                    }
+                }
+            }
+    }
+
     Route Build(size_t best) const {
         const int n = m_n;
         const std::vector<Step>& prefix = m_prefix;
@@ -611,6 +710,7 @@ private:
             route.toPlace += c.placed ? 0 : 1;
             route.avoided += c.placed ? 0 : c.avoided;
         }
+        Settle(route);
         for (size_t c = 0; c < route.charges.size(); ++c)
             if (!route.charges[c].placed)
                 WireLength(m_in.walkable, c ? route.charges[c - 1].at : m_in.detonator, route.charges[c].at, m_in.link + 1.0f, &route.charges[c].wire);
