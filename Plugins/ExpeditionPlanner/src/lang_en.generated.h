@@ -14,6 +14,7 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "panel_carried", "From the remnants before:" },
     { "panel_charges_manual", "The game's charge counter cannot be read: {count} charges assumed (Settings)" },
     { "panel_final", "Passed on to the last remnant's monsters:" },
+    { "panel_find_detonator", "Go back to the detonator: the plan continues once it is in view" },
     { "panel_fired", "Detonated. The chain as it was planned:" },
     { "panel_head", "Charges: {placed} placed, {left} left | link {link} | radius {radius}" },
     { "panel_map_note", "Ordinary map: link and radius are not measured yet. Check them against the game's own marks." },

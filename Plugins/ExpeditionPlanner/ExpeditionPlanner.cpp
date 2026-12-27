@@ -77,6 +77,9 @@ constexpr float kMapLink = 90.5f, kMapRadius = 30.0f;            // the game too
 constexpr double kHudSearchEverySec = 2.0;     // looking for the game's counter while it is not on screen
 constexpr float kChargeNearCells = 100.0f;     // the game lists every charge this near the player (it dropped none nearer than 200)
 constexpr int kNearWalks = 5;                  // walks a charge this near is not listed before it is taken for gone
+constexpr double kCounterWaitSec = 6.0;       // the first plan waits this long for the game's counter (it was up to 5 s late on entry)
+constexpr size_t kAreasKept = 4;               // areas left that are remembered
+constexpr int kBackWalks = 40;                 // walks after a return in which no charge is missed: the list fills up
 constexpr int kOwedScans = 10;                 // walks a charge the counter calls taken back may stay listed
 constexpr long long kGroundMaxCells = 64ll * 1024 * 1024;
 constexpr uintmax_t kLogMaxBytes = 4ull * 1024 * 1024;
@@ -158,6 +161,7 @@ public:
     }
 
     void OnDisable() override {
+        Remember();
         ResetArea();
         m_worker.Stop();   // the thread ends before the plugin does
         Line("END", { { "scan", EP::Fixed(m_partMs[0], 1) },
@@ -426,12 +430,14 @@ private:
             return;
         }
         if (s.area_change_counter != m_areaCounter || areaHash != m_areaHash) {
+            Remember();
             ResetArea();
             m_areaCounter = s.area_change_counter;
             m_areaHash = areaHash;
             m_areaName = areaName;
             m_logbook = areaName.rfind("ExpeditionLogBook", 0) == 0;
             Line("AREA", { { "name", areaName }, { "hash", areaHash }, { "logbook", m_logbook ? "1" : "0" } });
+            Recall();
         }
         m_active = s.is_town == 0 && s.is_hideout == 0;
         if (!m_active) return;
@@ -465,6 +471,7 @@ private:
         // The game's counter is read in every walk, so that the two always tell the same (a
         // charge more with the counter not yet down would plan one too many). Not before there
         // is a detonator: the counter is looked for through the game's whole interface.
+        if (m_detonatorSeen && m_detonatorSince < 0.0) m_detonatorSince = now;
         const bool read = m_detonatorSeen && ReadChargesLeft();
         SettleCharges(read);
         m_unsettledWalks = m_owed != 0 ? m_unsettledWalks + 1 : 0;
@@ -1277,6 +1284,8 @@ private:
     // a recipe told, a weight changed. Not after the detonation: the chain is what it is then.
     void MaybeReplan() {
         if (!m_detonatorSeen || m_fired) return;
+        // The first plan is not made on a guess of the charges when the counter is only late.
+        if (m_uiCharges < 0 && m_now - m_detonatorSince < kCounterWaitSec) return;
         // The counter and the list do not tell the same yet (one of them is a moment late): the
         // plan waits, for a short while, till they do.
         if (m_owed != 0 && m_unsettledWalks < kOwedScans) return;
@@ -1660,7 +1669,7 @@ private:
     void DrawPanel() {
         // Shown where there is something to say, and always while the menu is open (to place it).
         const bool menu = ctx()->Game.IsMenuVisible();
-        const bool show = m_showPanel && HostCompatible() && ((m_active && m_detonatorSeen) || menu);
+        const bool show = m_showPanel && HostCompatible() && ((m_active && (m_detonatorSeen || !m_charges.empty())) || menu);
         if (!show) {
             if (m_inputWanted) ctx()->Overlay.SetWantsOverlayInput(false);
             m_inputWanted = false;
@@ -1706,7 +1715,9 @@ private:
     void DrawPanelContents() {
         const PluginUi::Palette colors = PluginUi::Colors();
         if (!m_active || !m_detonatorSeen) {
-            ImGui::TextDisabled("%s", I18n::Tr("panel_no_expedition"));
+            // Charges, but no detonator: the plugin was turned on with the chain half placed, far from its start.
+            if (m_active && !m_charges.empty()) ImGui::TextColored(colors.Warning, "%s", I18n::Tr("panel_find_detonator"));
+            else ImGui::TextDisabled("%s", I18n::Tr("panel_no_expedition"));
             return;
         }
         ImGui::TextUnformatted(I18n::TrF("panel_head", { { "placed", Fmt("%d", static_cast<int>(m_charges.size())) },
@@ -1841,7 +1852,70 @@ private:
 
     // ---- Areas, the log, the files ------------------------------------------------------------
 
+    // An area may be left with the chain half placed (to the hideout and back) and entered again
+    // far from its detonator, which the game does not list from there: what was known of it is kept.
+    void Remember() {
+        if (!m_detonatorSeen || m_areaHash.empty()) return;
+        std::erase_if(m_kept, [&](const KeptArea& k) { return k.hash == m_areaHash; });
+        if (m_kept.size() >= kAreasKept) m_kept.erase(m_kept.begin());
+        KeptArea k;
+        k.hash = m_areaHash;
+        k.detonator = m_detonator;
+        k.detonatorHeight = m_detonatorHeight;
+        k.fired = m_fired;
+        k.charges = m_charges;
+        k.takenBack = m_takenBack;
+        k.accepted = m_accepted;
+        k.remnants = m_remnants;
+        k.traps = m_traps;
+        k.uiCharges = m_uiCharges;
+        k.lastLeft = m_lastLeft;
+        k.newCharges = m_newCharges;
+        k.hasRoute = m_hasRoute;
+        k.route = m_route;
+        k.shown = m_shown;
+        k.shownStill = m_shownStill;
+        k.heights = m_chargeHeights;
+        k.spare = m_spare;
+        k.spareShown = m_spareShown;
+        k.spareStill = m_spareStill;
+        m_kept.push_back(std::move(k));
+    }
+
+    void Recall() {
+        const auto it = std::find_if(m_kept.begin(), m_kept.end(), [&](const KeptArea& k) { return k.hash == m_areaHash; });
+        if (it == m_kept.end()) return;
+        KeptArea k = std::move(*it);
+        m_kept.erase(it);
+        m_detonatorSeen = true;
+        m_detonator = k.detonator;
+        m_detonatorHeight = k.detonatorHeight;
+        m_fired = k.fired;
+        m_charges = std::move(k.charges);
+        for (Charge& c : m_charges) c.missed = -kBackWalks;
+        m_takenBack = std::move(k.takenBack);
+        m_accepted = std::move(k.accepted);
+        m_remnants = std::move(k.remnants);
+        m_traps = std::move(k.traps);
+        m_uiCharges = k.uiCharges;
+        m_lastLeft = k.lastLeft;
+        m_newCharges = k.newCharges;
+        m_hasRoute = k.hasRoute;
+        m_route = std::move(k.route);
+        m_shown = std::move(k.shown);
+        m_shownStill = k.shownStill;
+        m_chargeHeights = std::move(k.heights);
+        m_spare = std::move(k.spare);
+        m_spareShown = std::move(k.spareShown);
+        m_spareStill = k.spareStill;
+        Line("RETURN", { { "placed", EP::Num(static_cast<long long>(m_charges.size())) },
+                         { "left", EP::Num(m_uiCharges) },
+                         { "fired", m_fired ? "1" : "0" },
+                         { "worth", EP::Fixed(m_route.worth, 1) } });
+    }
+
     void ResetArea() {
+        m_detonatorSince = -1.0;
         m_ids.Clear();
         m_worker.Drop();
         m_spare.reset();
@@ -1980,6 +2054,25 @@ private:
         for (int r = 0; r < XP::kRuneCount; ++r) out << "Rune." << XP::kRuneNames[static_cast<size_t>(r)] << "=" << m_weights.tier[static_cast<size_t>(r)] << "\n";
     }
 
+    struct KeptArea {                                    // an area left, as it was (see Remember)
+        std::string hash;
+        XP::Point detonator;
+        float detonatorHeight = 0.0f;
+        bool fired = false, hasRoute = false;
+        std::vector<Charge> charges;
+        std::vector<TakenBack> takenBack;
+        std::vector<std::pair<XP::Point, XP::Point>> accepted;
+        std::unordered_map<uint32_t, RemnantInfo> remnants;
+        std::unordered_map<uint32_t, XP::Point> traps;
+        int uiCharges = -1, lastLeft = -1, newCharges = 0;
+        XP::Route route;
+        XP::RouteInput shown, spareShown;
+        std::optional<XP::Route> spare;
+        std::vector<float> heights;
+        uint64_t shownStill = 0, spareStill = 0;
+    };
+    std::vector<KeptArea> m_kept;                        // the oldest first
+
     const HostAbi* m_abi = nullptr;
     XP::RecipeTable m_table;
     XP::Weights m_weights;
@@ -2031,6 +2124,7 @@ private:
     int m_unsettledWalks = 0;                            // walks the counter and the list have not agreed
     int m_newCharges = 0, m_lastLeft = -1;               // since the counter was last compared; what it showed then
     XP::Point m_detonator, m_player;
+    double m_detonatorSince = -1.0;                      // when it was first known in this stay
     float m_detonatorHeight = 0.0f, m_playerZ = 0.0f, m_conv = 0.0f;
     bool m_detonatorSeen = false, m_fired = false, m_active = false, m_logbook = false;
     uint64_t m_areaCounter = ~0ull;
@@ -2087,6 +2181,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.7.0",
+    "0.7.1",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

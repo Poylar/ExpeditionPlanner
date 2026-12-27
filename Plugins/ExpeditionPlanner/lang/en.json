@@ -1,6 +1,7 @@
 {
   "panel_title": "Expedition Planner",
   "panel_no_expedition": "No Expedition here",
+  "panel_find_detonator": "Go back to the detonator: the plan continues once it is in view",
   "panel_head": "Charges: {placed} placed, {left} left | link {link} | radius {radius}",
   "panel_charges_manual": "The game's charge counter cannot be read: {count} charges assumed (Settings)",
   "panel_map_note": "Ordinary map: link and radius are not measured yet. Check them against the game's own marks.",
