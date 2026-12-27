@@ -1,19 +1,11 @@
-## 0.5.0
+## 0.6.0
 
-Первый публичный выпуск.
-
-- План цепочки: порядок ремнантов, рецепт для каждого и руны, которые он передаёт дальше.
-- Маршрут на карте и место следующего заряда в мире. Длина звена считается по проводу, в обход препятствий.
-- Рецепт перероленного ремнанта читается из игры сам.
-- Советы, какой ремнант стоит переролить, и оценка всей экспедиции.
-- Рамка вокруг нужной строки в окне выбора рун (новое, в игре ещё не проверено).
+- План строится намного быстрее: расчёт идёт в отдельном потоке и не ждёт кадров игры. На большом логбуке вместо 8-14 секунд должно уходить 1-2.
+- Рамка в окне выбора рун больше не ждёт окончания расчёта и чаще обновляется.
+- Рецепты ремнантов после переролла читаются чаще.
 
 ---
 
-First public release.
-
-- The chain: the order of the remnants, the recipe of each and the runes it passes on.
-- The route on the map and the next charge in the world. A link is measured along the wire, round obstacles.
-- The recipe of a rerolled remnant is read from the game.
-- Advice on which remnants to reroll, and how the whole expedition compares.
-- A frame round the right row of the game's recipe window (new, not yet confirmed in the game).
+- The plan is ready much sooner: the search runs on a thread of its own instead of a slice of each frame. A large logbook should take 1-2 seconds instead of 8-14.
+- The frame in the game's recipe window no longer waits for the search, and follows changes sooner.
+- Remnant recipes are read again more often after a reroll.

@@ -96,6 +96,7 @@
     <ClInclude Include="src\Probe.h" />
     <ClInclude Include="src\Recipes.h" />
     <ClInclude Include="src\Route.h" />
+    <ClInclude Include="src\PlanWorker.h" />
     <ClInclude Include="src\RecipePanel.h" />
     <ClInclude Include="src\Wire.h" />
     <ClInclude Include="src\Reroll.h" />

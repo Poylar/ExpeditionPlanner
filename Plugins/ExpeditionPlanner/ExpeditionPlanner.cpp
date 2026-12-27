@@ -30,6 +30,7 @@
 #include "../../POEFixer/plugin_sdk/PluginInfoWindow.h"
 #include "../../POEFixer/plugin_sdk/PluginUi.h"
 
+#include "src/PlanWorker.h"
 #include "src/Probe.h"
 #include "src/RecipePanel.h"
 #include "src/Recipes.h"
@@ -61,18 +62,16 @@ constexpr double kScanEverySec = 0.2;          // the entity walk
 constexpr double kScanSlowestSec = 1.0;
 constexpr double kScanLoad = 0.05;             // the share of time the walks may take
 constexpr int kPathReadsPerScan = 1500;        // paths of ids not seen before
-constexpr double kShapesEverySec = 1.0;        // the host's Runeshape service
-constexpr double kLabelsEverySec = 3.0;        // looking for the remnants' labels
-constexpr double kIconsEverySec = 1.0;         // the runes their icons show
+constexpr double kShapesEverySec = 0.5;        // the host's Runeshape service
+constexpr double kLabelsEverySec = 1.0;        // looking for the remnants' labels
+constexpr double kIconsEverySec = 0.5;         // the runes their icons show
 constexpr int kIconSearchPointers = 8;         // of an icon looked behind in a walk, till the place of the picture is found
 constexpr int kIconSearchRounds = 4;           // ... whole searches before it is given up
 constexpr float kPanelReachCells = 80.0f;      // the recipe window is opened from beside its remnant
 constexpr double kPanelSliceSec = 0.0015;      // of looking for it, a frame
 constexpr double kDisagreeSec = 5.0;           // the game takes its marks off while a charge is being placed
 constexpr double kModsEverySec = 2.0;
-constexpr double kPlanSliceSec = 0.002;        // of the search, a frame
-constexpr double kFirstPlanSliceSec = 0.004;   // ... while there is no plan to show yet
-constexpr double kShedSliceSec = 0.0005;       // of giving a finished search's memory back, a frame
+constexpr double kPanelEverySec = 0.15;        // reading the recipe window while it is open
 constexpr float kLogbookLink = 108.0f, kLogbookRadius = 36.5f;   // measured (tests/fixtures)
 constexpr float kMapLink = 90.5f, kMapRadius = 30.0f;            // the game took 90.2 and 29.6 on a map; the most is not known
 constexpr double kHudSearchEverySec = 2.0;     // looking for the game's counter while it is not on screen
@@ -83,6 +82,7 @@ constexpr long long kGroundMaxCells = 64ll * 1024 * 1024;
 constexpr uintmax_t kLogMaxBytes = 4ull * 1024 * 1024;
 
 double (*g_testClock)() = nullptr;                 // tests/fake_host: the time is the test's
+bool g_testWait = false;                           // ... and waits for the search
 const char* g_testRecipeTable = nullptr;           // ... and the recipe table
 
 double Now() {
@@ -159,6 +159,7 @@ public:
 
     void OnDisable() override {
         ResetArea();
+        m_worker.Stop();   // the thread ends before the plugin does
         Line("END", { { "scan", EP::Fixed(m_partMs[0], 1) },
                       { "plan", EP::Fixed(m_partMs[1], 1) },
                       { "outlook", EP::Fixed(m_partMs[2], 1) },
@@ -189,7 +190,6 @@ public:
             m_lastScanMs = took * 1000.0;
         }
         part(0);
-        Shed();
         if (HostCompatible() && m_active) {
             StepPlan();
             part(1);
@@ -479,7 +479,6 @@ private:
         }
         if (m_detonatorSeen && !m_fired) {
             ReadIcons();
-            ReadPanel();
         } else {
             m_panelOf = 0;
         }
@@ -922,7 +921,7 @@ private:
     // to; above the list, whether the remnant is better rerolled or not in the chain at all.
     void DrawPanelHint() {
         const PluginSDK::UiService& ui = ctx()->Ui;
-        if (!m_fired && m_detonatorSeen && !m_panel.List() && !m_planner)   // a frame does one search, not two
+        if (!m_fired && m_detonatorSeen && !m_panel.List())
             for (const auto& [id, r] : m_remnants)
                 if (XP::Dist(r.at, m_player) <= kPanelReachCells) {
                     // The host may give the title in another language than the game is played in.
@@ -936,6 +935,10 @@ private:
                     }
                     break;
                 }
+        if (!m_fired && m_detonatorSeen && Now() - m_lastPanel >= kPanelEverySec) {   // oftener than the walk: it follows what is clicked
+            m_lastPanel = Now();
+            ReadPanel();
+        }
         if (!m_showHint || !m_panelOf || !m_panel.Open(ui)) return;
         // What shows of the list: the part inside every element that holds it.
         float x0 = 0.0f, y0 = 0.0f, x1 = ImGui::GetIO().DisplaySize.x, y1 = ImGui::GetIO().DisplaySize.y;
@@ -1299,7 +1302,10 @@ private:
             m_shown.charges = m_planInput.charges;
         }
         // Charges are planned on ground that can be walked on, as far as the host's grid tells.
-        m_planInput.walkable = GroundCells();
+        // The thread looks at a ground of its own, which stays when the area is left.
+        if (m_ground.w > 0 && !m_searchGround) m_searchGround = std::make_shared<const Ground>(m_ground);
+        m_planInput.walkable = nullptr;
+        if (m_searchGround) m_planInput.walkable = [ground = m_searchGround](int x, int y) { return ground->Walkable(x, y); };
         // The ways over the ground, kept while they hold: another radius or remnant asks for others.
         EP::Hash ways;
         ways.Add(static_cast<long long>(std::lround(m_radius * 10.0f)));
@@ -1307,9 +1313,7 @@ private:
         if (!m_ways || ways.h != m_waysKey) m_ways = std::make_shared<XP::WireGround>();
         m_waysKey = ways.h;
         m_planInput.ground = m_ways;
-        Retire();
-        m_planner = std::make_unique<XP::RoutePlanner>(m_planInput);
-        m_planner->Begin();
+        m_worker.Start(m_planInput);
         m_planBegan = Now();
     }
 
@@ -1352,7 +1356,7 @@ private:
 
     // What a reroll of each remnant of the chain shown would bring: a remnant a frame.
     void StepOutlook() {
-        if (!m_hasRoute || m_fired || m_planner || !m_table.Loaded() || m_outlookNext > m_route.remnants.size()) return;
+        if (!m_hasRoute || m_fired || m_worker.Busy() || !m_table.Loaded() || m_outlookNext > m_route.remnants.size()) return;
         if (m_outlookNext == 0) {
             m_outlooks.assign(m_route.remnants.size(), {});
             m_outlookChain.clear();
@@ -1396,24 +1400,10 @@ private:
         ++m_outlookNext;
     }
 
-    // A search that is over, or overtaken: its memory is given back over the frames that follow.
-    void Retire() {
-        if (m_planner) m_retired.push_back(std::move(m_planner));
-    }
-
-    void Shed() {
-        while (!m_retired.empty()) {
-            if (!m_retired.back()->Shed(&Now, kShedSliceSec)) return;
-            m_retired.pop_back();
-        }
-    }
-
-    // The search goes on a slice a frame, so that no frame waits for it.
+    // The search runs on a thread of its own: its chain is taken when it is there.
     void StepPlan() {
-        if (!m_planner) return;
-        if (!m_planner->Run(&Now, m_hasRoute ? kPlanSliceSec : kFirstPlanSliceSec)) return;
-        XP::Route fresh = m_planner->Result();
-        Retire();
+        XP::Route fresh;
+        if (!m_worker.Take(fresh, g_testWait)) return;
         m_planMs = (Now() - m_planBegan) * 1000.0;
         // A chain that is being placed is kept, unless what was found now is clearly worth more:
         // the plan must not change under the player's hands for nothing.
@@ -1793,8 +1783,7 @@ private:
 
     void ResetArea() {
         m_ids.Clear();
-        m_planner.reset();   // it looks at the ground
-        m_retired.clear();
+        m_worker.Drop();
         m_charges.clear();
         m_takenBack.clear();
         m_accepted.clear();
@@ -1820,6 +1809,7 @@ private:
         m_lastLabels = m_lastIcons = -1e9;
         m_ground.Clear();
         m_ways.reset();
+        m_searchGround.reset();
         m_groundTried = false;
         m_owed = m_owedWalks = m_newCharges = m_unsettledWalks = 0;
         m_lastLeft = -1;
@@ -1951,6 +1941,7 @@ private:
     int m_saveRow = -1;
     std::shared_ptr<XP::WireGround> m_ways;              // over m_ground, for the plans of this area
     uint64_t m_waysKey = 0;
+    std::shared_ptr<const Ground> m_searchGround;        // m_ground, for the search
     XP::RuneIconReader m_icons;                          // where an icon keeps its picture: found once a session
     std::vector<Label> m_labels;                         // of the remnants of this map
     std::string m_labelsTold = "-";
@@ -1988,8 +1979,7 @@ private:
     int m_modLinkPct = 0, m_modRadiusPct = 0;
 
     // The plan.
-    std::unique_ptr<XP::RoutePlanner> m_planner;         // the search under way (over m_planInput)
-    std::vector<std::unique_ptr<XP::RoutePlanner>> m_retired;   // searches that are over: being freed
+    XP::PlanWorker m_worker;                             // the search (over m_planInput)
     XP::RouteInput m_planInput, m_shown;                 // being searched; what m_route was found for
     XP::Route m_route;
     std::vector<float> m_chargeHeights;
@@ -2008,7 +1998,7 @@ private:
     double m_partMs[6] = {};
     double m_sessionStart = 0.0, m_now = 0.0;
     double m_lastScan = -1.0, m_scanEvery = kScanEverySec, m_scanCost = 0.0, m_lastScanMs = 0.0;
-    double m_lastShapes = -1e9, m_lastMods = -1e9, m_lastHudSearch = -1e9;
+    double m_lastShapes = -1e9, m_lastMods = -1e9, m_lastHudSearch = -1e9, m_lastPanel = -1e9;
     int m_pathBudget = 0;
 };
 
@@ -2028,6 +2018,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.5.0",
+    "0.6.0",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

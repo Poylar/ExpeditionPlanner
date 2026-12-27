@@ -92,7 +92,7 @@ public:
         walked = m_head;
         Stop();
         m_window = 0;
-        m_wait = now + 1.0;
+        m_wait = now + 0.3;
     }
 
     // The rows the game lays out now (the list holds hidden ones for every recipe there is).

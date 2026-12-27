@@ -136,7 +136,7 @@ private:
 
     const std::vector<Sample>* m_samples = nullptr;   // during Search only
     int m_offset = -1, m_second = -1, m_third = -1;
-    int m_next = 0, m_rounds = 0;
+    int m_next = 576, m_rounds = 0;   // begins where the game was seen to keep it; the rest comes after
 };
 
 } // namespace ExpPlan
