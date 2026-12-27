@@ -659,9 +659,11 @@ private:
     bool ReadChargesLeft() {
         const PluginSDK::UiService& ui = ctx()->Ui;
         static constexpr const char* kHud = "expedition_hud_display";
-        static constexpr int kPath[4] = { 1, 0, 0, 0 };
-        const auto number = [&](uintptr_t hud) {
-            const uintptr_t label = ui.FollowPath(hud, kPath, 4);
+        static const std::vector<int> kPath{ 1, 0, 0, 0 };
+        const auto find = [&](uintptr_t hud) { return std::find_if(m_huds.begin(), m_huds.end(), [&](const Hud& h) { return h.addr == hud; }); };
+        const auto number = [&](const Hud& h) {
+            const uintptr_t label = ui.FollowPath(h.root, h.path.data(), static_cast<int>(h.path.size()));
+            if (h.addr != h.root && label != h.addr) return -1;   // the element was built anew
             const std::string text = label ? ui.GetText(label) : std::string();
             return text.empty() || text.size() > 3 || text.find_first_not_of("0123456789") != std::string::npos ? -1 : std::atoi(text.c_str());
         };
@@ -679,13 +681,12 @@ private:
         };
         // Every expedition has a counter of its own, and two can be on screen at once: all are
         // watched, to see which one goes down when a charge is placed here.
-        std::erase_if(m_huds, [&](const Hud& h) { return ui.GetControlName(h.addr) != kHud; });
+        std::erase_if(m_huds, [&](const Hud& h) { return ui.GetControlName(h.root) != kHud; });
         for (Hud& h : m_huds) {
-            const int n = number(h.addr);
+            const int n = number(h);
             if (n >= 0 && h.last >= 0 && n < h.last) h.dropped = m_walk;
             if (n >= 0) h.last = n;
         }
-        const auto find = [&](uintptr_t hud) { return std::find_if(m_huds.begin(), m_huds.end(), [&](const Hud& h) { return h.addr == hud; }); };
         const auto withCharge = [&](const Hud& h) { return m_chargeWalk > 0 && h.dropped > 0 && std::llabs(h.dropped - m_chargeWalk) <= 5; };
         if (find(m_hudAddr) == m_huds.end()) m_hudAddr = 0;
         const bool moved = m_hudAddr && withCharge(*find(m_hudAddr));
@@ -704,12 +705,36 @@ private:
         const bool doubt = !m_logbook && m_hudAddr && !withCharge(*find(m_hudAddr)) && since >= 6;
         if ((m_hudAddr == 0 || doubt || m_sites.size() > 1 || m_huds.size() > 1) && m_now - m_lastHudSearch >= kHudSearchEverySec) {
             m_lastHudSearch = m_now;
-            std::string all;
+            const auto add = [&](uintptr_t addr, uintptr_t root, std::vector<int> path) {
+                if (find(addr) != m_huds.end()) return;
+                Hud h;
+                h.addr = addr;
+                h.root = root;
+                h.path = std::move(path);
+                h.last = number(h);
+                m_huds.push_back(std::move(h));
+            };
             for (uintptr_t hud : ui.FindElements(0, kHud, PluginSDK::UiMatchKind::ControlName, 12, true, 8)) {
-                if (find(hud) == m_huds.end()) m_huds.push_back({ hud, number(hud), 0 });
-                all += (all.empty() ? "" : ",") + EP::Num(number(hud)) + (hud == m_hudAddr ? "+" : anothers(hud) ? "*" : "");
+                add(hud, hud, kPath);
+                // With more than one expedition its other parts are looked through for numbers too.
+                if (m_logbook || (m_sites.size() < 2 && !doubt)) continue;
+                const uintptr_t main = ui.FollowPath(hud, kPath.data(), static_cast<int>(kPath.size()));
+                std::string tree;
+                WalkHud(ui, hud, [&](uintptr_t at, const std::vector<int>& path, const std::string& name, const std::string& text) {
+                    if (tree.size() < 1500) {
+                        tree += tree.empty() ? "" : " ";
+                        for (size_t i = 0; i < path.size(); ++i) tree += (i ? "." : "") + EP::Num(path[i]);
+                        if (!name.empty()) tree += "(" + name + ")";
+                        if (!text.empty()) tree += "=" + text;
+                        if (!ui.IsVisible(at)) tree += "-";
+                    }
+                    if (at != main && !text.empty() && text.size() <= 3 && text.find_first_not_of("0123456789") == std::string::npos) add(at, hud, path);
+                });
+                if (m_treesTold.size() < 12 && m_treesTold.insert(tree).second) Line("HUDTREE", { { "site", EP::Num(m_site + 1) }, { "tree", tree } });   // -: hidden
             }
-            if (all != m_hudsTold) {   // every counter on screen; +: read here; *: another expedition's
+            std::string all;
+            for (const Hud& h : m_huds) all += (all.empty() ? "" : ",") + EP::Num(number(h)) + (h.addr != h.root ? "i" : "") + (h.addr == m_hudAddr ? "+" : anothers(h.addr) ? "*" : "");
+            if (all != m_hudsTold) {   // every counter there is; i: inside another; +: read here; *: another expedition's
                 m_hudsTold = all;
                 Line("HUDS", { { "numbers", all } });
             }
@@ -724,11 +749,11 @@ private:
         if (m_hudAddr == 0 || (!m_hudOurs && anothers(m_hudAddr))) {
             uintptr_t best = m_hudAddr;
             for (const Hud& h : m_huds)
-                if (!denied(h.addr) && (!best || (anothers(best) && !anothers(h.addr)))) best = h.addr;
+                if (Likely(ui, h) && !denied(h.addr) && (!best || (anothers(best) && !anothers(h.addr)))) best = h.addr;
             if (best != m_hudAddr) take(best);
         }
         if (m_hudAddr == 0) return false;
-        const int left = number(m_hudAddr);
+        const int left = number(*find(m_hudAddr));
         if (left < 0) return false;
         // The one counter there is may still tell of the expedition before: it is this one's when it
         // was read for no other, tells what this one had left, or moves while the player is here.
@@ -746,6 +771,38 @@ private:
         if (left != m_uiCharges) Line("LEFT", { { "charges", EP::Num(left) } });
         m_uiCharges = left;
         return true;
+    }
+
+    // Is it a counter before it has been seen to count? The element's own number is; another number
+    // inside is when it lies as that one does, shows, and could be what an expedition starts with.
+    // Any other is taken only once it goes down with a charge placed.
+    template <class Ui, class H>
+    static bool Likely(const Ui& ui, const H& h) {
+        if (h.addr == h.root) return true;
+        return h.path.size() == 4 && h.path[1] == 0 && h.path[2] == 0 && h.path[3] == 0 && h.last >= 3 && ui.IsVisible(h.addr);
+    }
+
+    // Every part of the counter's element, with its place, name and text.
+    template <class Ui, class Visit>
+    static void WalkHud(const Ui& ui, uintptr_t root, Visit visit) {
+        std::vector<std::pair<uintptr_t, std::vector<int>>> todo{ { root, {} } };
+        for (size_t i = 0; i < todo.size() && i < 160; ++i) {
+            const auto [at, path] = todo[i];
+            if (i > 0) {
+                std::string text = ui.GetText(at);
+                if (text.size() > 24) text.resize(24);
+                for (char& c : text)
+                    if (static_cast<unsigned char>(c) < 32) c = ' ';
+                visit(at, path, ui.GetControlName(at), text);
+            }
+            if (path.size() >= 7) continue;
+            int n = 0;
+            for (uintptr_t child : ui.GetChildren(at)) {
+                std::vector<int> next = path;
+                next.push_back(n++);
+                todo.emplace_back(child, std::move(next));
+            }
+        }
     }
 
     // The grid beside the log, once an area: a plan the game does not accept can be looked into
@@ -1377,8 +1434,9 @@ private:
     // a recipe told, a weight changed. Not after the detonation: the chain is what it is then.
     void MaybeReplan() {
         if (!m_detonatorSeen || m_fired) return;
+        // On a map with a second expedition the guess is good enough: its counter may never be found.
         // The first plan is not made on a guess of the charges when the counter is only late.
-        if (m_uiCharges < 0 && m_now - m_detonatorSince < kCounterWaitSec) return;
+        if (m_uiCharges < 0 && m_sites.size() < 2 && m_now - m_detonatorSince < kCounterWaitSec) return;
         // The counter and the list do not tell the same yet (one of them is a moment late): the
         // plan waits, for a short while, till they do.
         if (m_owed != 0 && m_unsettledWalks < kOwedScans) return;
@@ -2358,6 +2416,7 @@ private:
         m_pathsTold.clear();
         m_hudsTold.clear();
         m_huds.clear();
+        m_treesTold.clear();
         m_ids.Clear();
         m_remnants.clear();
         m_traps.clear();
@@ -2513,11 +2572,14 @@ private:
     std::string m_hudsTold;
     int m_hudFirst = -1;                                 // what the counter showed when the player came here
     struct Hud {                                         // a counter on screen
-        uintptr_t addr = 0;
+        uintptr_t addr = 0;                              // the element, or a number found inside it
+        uintptr_t root = 0;                              // the element
+        std::vector<int> path;                           // to the number
         int last = -1;
         long long dropped = 0;                           // the walk it last went down in
     };
     std::vector<Hud> m_huds;
+    std::set<std::string> m_treesTold;
     std::vector<uintptr_t> m_hudNot;
     long long m_chargeWalk = 0;                          // the walk the newest charge of this expedition came in
     bool m_hudOurs = false;                              // it tells of this expedition
@@ -2631,6 +2693,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.8.0",
+    "0.8.1",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")
