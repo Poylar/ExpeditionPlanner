@@ -1,9 +1,9 @@
-## 0.8.1
+## 0.8.2
 
-- План второй экспедиции на карте появляется сразу, как только виден её детонатор. Раньше плагин 6 секунд ждал её счётчик зарядов.
-- Число зарядов второй экспедиции ищется и в других частях счётчика игры. Если оно не нашлось, плагин, как и раньше, считает от числа в настройках (5) и пишет об этом в окне.
+- Число зарядов второй экспедиции на карте читается сразу, как только игра его показывает. Раньше плагин узнавал его только после первого заряда, а до этого считал от числа в настройках (5).
+- Исправлено: если между зарядами проходило больше трёх секунд, плагин мог на мгновение принять счётчик этой экспедиции за чужой.
 
 ---
 
-- The plan of a second expedition on a map appears as soon as its detonator is seen. Before, the plugin waited 6 seconds for its charge counter.
-- The second expedition's charges are also looked for in the other parts of the game's counter. If they are not found, the plugin counts from the number in the settings (5), as before, and says so in the window.
+- The second expedition's charges on a map are read as soon as the game shows them. Before, the plugin learned them only after the first charge and counted from the number in the settings (5) until then.
+- Fixed: with more than three seconds between charges, the plugin could for a moment take this expedition's counter for another one's.

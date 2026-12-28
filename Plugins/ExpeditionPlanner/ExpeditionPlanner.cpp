@@ -702,7 +702,9 @@ private:
                 }
         // On a map: a charge was placed and the counter read here stood still.
         const long long since = m_chargeWalk > 0 ? m_walk - m_chargeWalk : 0;
-        const bool doubt = !m_logbook && m_hudAddr && !withCharge(*find(m_hudAddr)) && since >= 6;
+        // One that went down since then did not: that is the next charge, told before it is listed.
+        const auto still = [&](const Hud& h) { return h.dropped == 0 || h.dropped < m_chargeWalk - 5; };
+        const bool doubt = !m_logbook && m_hudAddr && still(*find(m_hudAddr)) && since >= 6;
         if ((m_hudAddr == 0 || doubt || m_sites.size() > 1 || m_huds.size() > 1) && m_now - m_lastHudSearch >= kHudSearchEverySec) {
             m_lastHudSearch = m_now;
             const auto add = [&](uintptr_t addr, uintptr_t root, std::vector<int> path) {
@@ -774,12 +776,12 @@ private:
     }
 
     // Is it a counter before it has been seen to count? The element's own number is; another number
-    // inside is when it lies as that one does, shows, and could be what an expedition starts with.
-    // Any other is taken only once it goes down with a charge placed.
+    // inside is when it shows and lies where the game puts the next expedition's: 1.1.0.0 beside
+    // 1.0.0.0. Any other is taken only once it goes down with a charge placed.
     template <class Ui, class H>
     static bool Likely(const Ui& ui, const H& h) {
         if (h.addr == h.root) return true;
-        return h.path.size() == 4 && h.path[1] == 0 && h.path[2] == 0 && h.path[3] == 0 && h.last >= 3 && ui.IsVisible(h.addr);
+        return h.path.size() == 4 && h.path[0] == 1 && h.path[2] == 0 && h.path[3] == 0 && h.last >= 0 && ui.IsVisible(h.addr);
     }
 
     // Every part of the counter's element, with its place, name and text.
@@ -2693,6 +2695,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.8.1",
+    "0.8.2",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")
