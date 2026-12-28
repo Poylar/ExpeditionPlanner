@@ -137,24 +137,33 @@ public:
         for (int i = 0; i < m_n; ++i)
             m_live[static_cast<size_t>(i)] = !(i < static_cast<int>(m_in.spent.size()) && m_in.spent[static_cast<size_t>(i)]) &&
                                              !m_in.remnants[static_cast<size_t>(i)].options.empty();
-        // The charges already placed: what each sets off is settled.
-        State start;
-        start.pos = m_in.placed.empty() ? m_in.detonator : m_in.placed.back();
-        start.hasCharge = !m_in.placed.empty();
-        m_prefix.clear();
-        for (size_t c = 0; c < m_in.placed.size(); ++c) {
-            Step step;
-            step.at = m_in.placed[c];
-            Blow(step, start);
-            m_prefix.push_back(std::move(step));
-        }
         LayWire();
         m_states.clear();
         m_best.clear();
         m_ranked.clear();
         m_layers.assign(static_cast<size_t>(m_n) + 2, {});
-        m_states.push_back(start);
-        m_layers[static_cast<size_t>(std::popcount(start.mask))].push_back(0);
+        // The charges already placed: which remnants each sets off is settled, their recipes are
+        // not. The chains start from the best choices of those.
+        State start;
+        start.pos = m_in.placed.empty() ? m_in.detonator : m_in.placed.back();
+        start.hasCharge = !m_in.placed.empty();
+        std::vector<std::vector<int>> sets;
+        for (Point p : m_in.placed) sets.push_back(Reached(p, start.mask));
+        for (Choice& choice : Choices(sets, kStarts)) {
+            State s = start;
+            s.carried = choice.carried;
+            s.worth = choice.worth;
+            s.promise = Net(s) + Ahead(s.mask, -1) * m_in.weights.Worth(s.carried);
+            for (size_t c = 0; c < sets.size(); ++c) {
+                Step step;
+                step.at = m_in.placed[c];
+                step.picks = std::move(choice.blasts[c]);
+                for (const Pick& p : step.picks) step.unsure.push_back(Unsure(p.remnant));
+                s.steps.push_back(std::move(step));
+            }
+            m_layers[static_cast<size_t>(std::popcount(s.mask))].push_back(m_states.size());
+            m_states.push_back(std::move(s));
+        }
         m_layer = 0;
         m_at = 0;
         m_k = 0;
@@ -247,6 +256,9 @@ private:
     static constexpr size_t kBeam = 1000;        // chains of one length that are grown further
     static constexpr float kMostRoom = 10.0f;    // more than this is not asked of a player's hand
     static constexpr size_t kMostWays = 20000;
+    static constexpr size_t kStarts = 8;         // choices of recipes for the placed charges to go on from
+    static constexpr size_t kMostChoices = 96;   // choices of recipes kept from one blast to the next
+    static constexpr size_t kMostTogether = 1024;   // ways to choose the recipes of one blast
     static constexpr int kBranches = 3;          // recipes tried for the remnant a leg aims at
 
     // One charge of a chain and what it sets off.
@@ -322,7 +334,7 @@ private:
     // to the waves ahead; one recipe for each set of passed-on runes. A remnant locked to an
     // unknown one of several: the worst of them only, so that the chain never counts on a rune it
     // may not get. Kept by what is carried and what is left, since the same question comes often.
-    const std::vector<int>& Options(int k, RuneMask carried, uint32_t mask) {
+    const std::vector<int>& Options(int k, RuneMask carried, uint32_t mask) const {
         const Key key{ mask | (1u << k), k, carried };
         const auto found = m_ranked.find(key);
         if (found != m_ranked.end()) return found->second;
@@ -353,6 +365,110 @@ private:
     bool Unsure(int k) const {
         const Remnant& r = m_in.remnants[static_cast<size_t>(k)];
         return r.locked && r.options.size() > 1;
+    }
+
+    // The recipes of remnants whose blasts are settled.
+    struct Choice {
+        RuneMask carried = 0;       // after the last blast
+        double worth = 0.0;
+        double promise = 0.0;
+        std::vector<Blast> blasts;
+    };
+
+    // The remnants a charge at `p` sets off, `mask` being the ones gone before (and these after).
+    std::vector<int> Reached(Point p, uint32_t& mask) const {
+        std::vector<int> out;
+        for (int j = 0; j < m_n; ++j) {
+            const Remnant& r = m_in.remnants[static_cast<size_t>(j)];
+            if (m_live[static_cast<size_t>(j)] && !(mask & (1u << j)) && Dist(p, { r.x, r.y }) <= m_in.radius) out.push_back(j);
+        }
+        for (int j : out) mask |= 1u << j;
+        return out;
+    }
+
+    // The best choices of recipes for the blasts `sets` (each the remnants it sets off), the one
+    // worth most first or, at the end of a chain, the only one. Two choices that carry the same
+    // runes on differ in worth alone; one that carries less and is worth less is of no use.
+    std::vector<Choice> Choices(const std::vector<std::vector<int>>& sets, size_t most) const {
+        std::vector<Choice> now(1);
+        uint32_t mask = 0;
+        for (const std::vector<int>& set : sets) {
+            if (set.empty()) {
+                for (Choice& c : now) c.blasts.emplace_back();
+                continue;
+            }
+            uint32_t after = mask;
+            for (int j : set) after |= 1u << j;
+            const double ahead = Ahead(after, -1);
+            std::map<RuneMask, Choice> next;
+            for (const Choice& from : now) {
+                std::vector<std::vector<int>> lists;
+                size_t ways = 1;
+                for (int j : set) {
+                    lists.push_back(Options(j, from.carried, mask));
+                    ways *= lists.back().size();
+                }
+                while (ways > kMostTogether) {   // the least of the longest list goes
+                    auto longest = std::max_element(lists.begin(), lists.end(), [](const auto& a, const auto& b) { return a.size() < b.size(); });
+                    ways = ways / longest->size() * (longest->size() - 1);
+                    longest->pop_back();
+                }
+                std::vector<RuneMask> pass(set.size());
+                for (size_t way = 0; way < ways; ++way) {
+                    Blast blast;
+                    RuneMask together = 0;
+                    size_t rest = way;
+                    for (size_t i = 0; i < set.size(); ++i) {
+                        const int option = lists[i][rest % lists[i].size()];
+                        rest /= lists[i].size();
+                        const Remnant& r = m_in.remnants[static_cast<size_t>(set[i])];
+                        pass[i] = r.PassedOn(r.options[static_cast<size_t>(option)]);
+                        together |= pass[i];
+                        blast.push_back({ set[i], option });
+                    }
+                    double worth = from.worth;
+                    for (size_t i = 0; i < set.size(); ++i) {
+                        RuneMask carried = from.carried;
+                        for (size_t o = 0; o < set.size(); ++o)
+                            if (o != i) carried |= pass[o];
+                        const Remnant& r = m_in.remnants[static_cast<size_t>(set[i])];
+                        double best = RemnantWorth(r.options[static_cast<size_t>(blast[i].option)], carried, m_in.weights);
+                        // With what its neighbours pass to it another recipe that passes on the same may be worth more.
+                        if (set.size() > 1 && !Unsure(set[i]))
+                            for (int o = 0; o < static_cast<int>(r.options.size()); ++o) {
+                                if (r.PassedOn(r.options[static_cast<size_t>(o)]) != pass[i]) continue;
+                                const double w = RemnantWorth(r.options[static_cast<size_t>(o)], carried, m_in.weights);
+                                if (w <= best + 1e-9) continue;
+                                best = w;
+                                blast[i].option = o;
+                            }
+                        worth += best;
+                    }
+                    Choice& kept = next[from.carried | together];
+                    if (!kept.blasts.empty() && kept.worth >= worth - 1e-9) continue;
+                    kept.carried = from.carried | together;
+                    kept.worth = worth;
+                    kept.promise = worth + ahead * m_in.weights.Worth(kept.carried);
+                    kept.blasts = from.blasts;
+                    kept.blasts.push_back(std::move(blast));
+                }
+            }
+            now.clear();
+            for (auto& [carried, c] : next) now.push_back(std::move(c));
+            std::stable_sort(now.begin(), now.end(), [](const Choice& a, const Choice& b) { return a.promise > b.promise; });
+            std::vector<Choice> useful;
+            for (Choice& c : now) {
+                bool beaten = false;
+                for (const Choice& u : useful) beaten = beaten || ((u.carried & c.carried) == c.carried && u.worth >= c.worth);
+                if (!beaten) useful.push_back(std::move(c));
+                if (useful.size() >= kMostChoices) break;
+            }
+            now = std::move(useful);
+            mask = after;
+        }
+        if (most == 1) std::stable_sort(now.begin(), now.end(), [](const Choice& a, const Choice& b) { return a.worth > b.worth; });
+        if (now.size() > most) now.resize(most);
+        return now;
     }
 
     // The charge of `step` goes off in `state`: every live remnant it reaches, not yet set off.
@@ -673,13 +789,22 @@ private:
 
     Route Build(size_t best) const {
         const int n = m_n;
-        const std::vector<Step>& prefix = m_prefix;
         std::vector<const Step*> steps;
-        for (const Step& s : prefix) steps.push_back(&s);
         std::vector<size_t> chain;
         for (int at = static_cast<int>(best); at >= 0; at = m_states[static_cast<size_t>(at)].parent) chain.push_back(static_cast<size_t>(at));
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
             for (const Step& s : m_states[*it].steps) steps.push_back(&s);
+
+        // The search takes the first recipe that will do for a remnant set off on the way, and has
+        // the one a leg is for go off with its last charge, though one before may reach it. The
+        // places are known now: each remnant goes off with the first charge that reaches it, and
+        // the recipes are chosen anew, all together. So the same chain has the same recipes,
+        // however many of its charges stand.
+        std::vector<std::vector<int>> sets;
+        uint32_t gone = 0;
+        for (const Step* s : steps) sets.push_back(Reached(s->at, gone));
+        const std::vector<Choice> chosen = Choices(sets, 1);
+        const auto picksOf = [&](size_t c) -> const Blast& { return chosen.front().blasts[c]; };
 
         Route route;
         std::vector<Blast> blasts;
@@ -689,17 +814,17 @@ private:
         for (size_t c = 0; c < steps.size(); ++c) {
             ChargePlan charge;
             charge.at = steps[c]->at;
-            charge.placed = c < prefix.size();
+            charge.placed = c < m_in.placed.size();
             charge.avoided = Avoided(charge.at);
-            for (const Pick& p : steps[c]->picks) {
+            for (const Pick& p : picksOf(c)) {
                 charge.remnants.push_back(p.remnant);
                 inChain[static_cast<size_t>(p.remnant)] = 1;
             }
-            if (!steps[c]->picks.empty()) {
-                blasts.push_back(steps[c]->picks);
-                for (size_t i = 0; i < steps[c]->picks.size(); ++i) {
+            if (!picksOf(c).empty()) {
+                blasts.push_back(picksOf(c));
+                for (const Pick& p : picksOf(c)) {
                     chargeOf.push_back(static_cast<int>(c));
-                    unsure.push_back(steps[c]->unsure[i]);
+                    unsure.push_back(Unsure(p.remnant));
                 }
             }
             route.charges.push_back(std::move(charge));
@@ -730,10 +855,9 @@ private:
     const RouteInput& m_in;
     int m_n = 0;
     std::vector<char> m_live;
-    std::vector<Step> m_prefix;
     std::vector<State> m_states;
     std::map<Key, std::pair<size_t, size_t>> m_best;   // worth most, used fewest charges
-    std::map<Key, std::vector<int>> m_ranked;
+    mutable std::map<Key, std::vector<int>> m_ranked;
     std::shared_ptr<WireGround> m_ground;
     std::vector<std::vector<size_t>> m_layers;   // the states by how many remnants they set off
     size_t m_layer = 0, m_at = 0;   // the layer being grown, the chain of it

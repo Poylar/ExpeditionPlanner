@@ -2695,6 +2695,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.8.2",
+    "0.8.3",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

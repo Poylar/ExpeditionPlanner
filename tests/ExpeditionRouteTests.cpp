@@ -333,6 +333,74 @@ static void TestSlices() {
 
 // ---- The recorded logbook ---------------------------------------------------------------------
 
+// The recipes of a chain whose charges stand are the best there are for them: placing the charges
+// of a plan does not make the advice worse, and every way to choose is tried against it.
+static void TestPlacedRecipes() {
+    uint32_t seed = 12345;   // any
+    const auto roll = [&](int n) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<int>((seed >> 8) % static_cast<uint32_t>(n));
+    };
+    int worse = 0, short_ = 0, moved = 0, paired = 0;
+    double lost = 0.0;
+    for (int round = 0; round < 150; ++round) {
+        std::vector<Remnant> remnants;
+        for (int i = 0; i < 5; ++i) {
+            const int slots = 3 + roll(3);
+            std::vector<Recipe> options;
+            const int count = 2 + roll(3);
+            for (int o = 0; o < count; ++o) {
+                Recipe r;
+                const int size = 2 + roll(slots - 1);
+                for (int k = 0; k < size; ++k) r.runes.push_back(roll(kRuneCount));
+                options.push_back(std::move(r));
+            }
+            const float x = 50.0f + 42.0f * static_cast<float>(i) - (i % 2 && roll(2) ? 25.0f : 0.0f);
+            remnants.push_back(Rem(static_cast<uint32_t>(i + 1), x, static_cast<float>(roll(20)), { roll(2), 1 + roll(2) }, std::move(options)));
+        }
+        RouteInput in = Input(std::move(remnants), 5);
+        const Route plan = PlanRoute(in);
+        RouteInput placed = in;
+        placed.charges = 0;
+        std::vector<Blast> sets;
+        for (const ChargePlan& c : plan.charges) {
+            placed.placed.push_back(c.at);
+            if (c.remnants.empty()) continue;
+            sets.emplace_back();
+            for (int r : c.remnants) sets.back().push_back({ r, 0 });
+            paired += c.remnants.size() > 1 ? 1 : 0;
+        }
+        const Route stands = PlanRoute(placed);
+        moved += Ids(in, stands) != Ids(in, plan) ? 1 : 0;
+        if (stands.worth < plan.worth - 1e-6) {
+            ++worse;
+            lost = (std::max)(lost, 1.0 - stands.worth / plan.worth);
+        }
+        // Every choice there is.
+        std::vector<Pick*> picks;
+        for (Blast& b : sets)
+            for (Pick& p : b) picks.push_back(&p);
+        double best = 0.0;
+        for (bool more = true; more;) {
+            best = (std::max)(best, Simulate(in.remnants, sets, in.weights).worth);
+            more = false;
+            for (Pick* p : picks) {
+                if (++p->option < static_cast<int>(in.remnants[static_cast<size_t>(p->remnant)].options.size())) {
+                    more = true;
+                    break;
+                }
+                p->option = 0;
+            }
+        }
+        short_ += stands.worth < best - 1e-6 || plan.worth < best - 1e-6 ? 1 : 0;
+    }
+    std::printf("   recipes of placed charges: %d of 150 worse than planned (at most %.0f%%), %d short of the best, %d blasts of several\n", worse, lost * 100.0, short_, paired);
+    CHECK(moved == 0);
+    CHECK(worse == 0);
+    CHECK(short_ == 0);
+    CHECK(paired > 20);
+}
+
 static void TestRecordedLogbook(const char* tableFile, const char* groundFile) {
     RecipeTable table;
     if (!tableFile || !table.LoadFile(tableFile)) {
@@ -668,6 +736,7 @@ int main(int argc, char** argv) {
     TestWalkable();
     TestAvoid();
     TestSlices();
+    TestPlacedRecipes();
     TestRecordedLogbook(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
