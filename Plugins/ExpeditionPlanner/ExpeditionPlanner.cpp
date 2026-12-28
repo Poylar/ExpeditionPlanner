@@ -1469,9 +1469,11 @@ private:
             LogPlan();
         }
         m_missed = m_onTrack ? 0 : Missed(m_planInput);
+        std::vector<size_t> again;   // charges of the chain taken back
         if (m_onTrack) {
             m_route.toPlace = 0;
             for (size_t i = 0; i < m_route.charges.size(); ++i) {
+                if (m_route.charges[i].placed && i >= m_planInput.placed.size()) again.push_back(i);
                 m_route.charges[i].placed = i < m_planInput.placed.size();
                 if (m_route.charges[i].placed) m_route.charges[i].at = m_planInput.placed[i];
                 else ++m_route.toPlace;
@@ -1484,6 +1486,12 @@ private:
         if (m_ground.w > 0 && !m_searchGround) m_searchGround = std::make_shared<const Ground>(m_ground);
         m_planInput.walkable = nullptr;
         if (m_searchGround) m_planInput.walkable = [ground = m_searchGround](int x, int y) { return ground->Walkable(x, y); };
+        if (!again.empty()) {   // not back to the very spot each stood on: that may allow no error
+            XP::RoutePlanner(m_planInput).Reseat(m_route, again);
+            ReadHeights();
+            for (size_t i : again)
+                Line("AGAIN", { { "charge", EP::Num(static_cast<long long>(i + 1)) }, { "at", Pair(m_route.charges[i].at) }, { "room", EP::Fixed(m_route.charges[i].room, 1) } });
+        }
         // The ways over the ground, kept while they hold: another radius or remnant asks for others.
         EP::Hash ways;
         ways.Add(static_cast<long long>(std::lround(m_radius * 10.0f)));
@@ -1907,6 +1915,21 @@ private:
         if (m_active) DrawRest();
     }
 
+    // The expeditions of the map, other than the one the player is at, that are still to be blown up.
+    int Unfired() const {
+        int n = 0;
+        for (const XP::Group& g : m_groups) {
+            const bool left = std::any_of(g.spots.begin(), g.spots.end(), [&](const XP::Spot& s) {
+                const auto r = m_remnants.find(s.id);
+                return r != m_remnants.end() && r->second.state < 3 && !r->second.completed;
+            });
+            if (g.Alone() || !left) continue;
+            if (g.sites.empty()) ++n;
+            for (int i : g.sites) n += i != m_site && !m_sites[static_cast<size_t>(i)].fired ? 1 : 0;
+        }
+        return n;
+    }
+
     // The other expeditions of the map, and the remnants that stand alone.
     void DrawRest() {
         const PluginUi::Palette colors = PluginUi::Colors();
@@ -1951,6 +1974,11 @@ private:
             else if (!m_active || m_groups.empty()) ImGui::TextDisabled("%s", I18n::Tr("panel_no_expedition"));
             else if (m_alone.size() < m_groups.size()) ImGui::TextDisabled("%s", I18n::Tr("panel_come_near"));
             return;
+        }
+        // This one is done with: the others are not to be forgotten.
+        if (const int unfired = m_fired ? Unfired() : 0; unfired > 0) {
+            ImGui::TextColored(colors.Warning, "%s", I18n::TrF("panel_unfired", { { "count", Fmt("%d", unfired) } }).c_str());
+            ImGui::Separator();
         }
         if (m_sites.size() > 1) ImGui::TextUnformatted(I18n::Tr("panel_nearest"));
         ImGui::TextUnformatted(I18n::TrF("panel_head", { { "placed", Fmt("%d", static_cast<int>(m_charges.size())) },
@@ -2227,6 +2255,14 @@ private:
 
     // A charge not known here: another expedition's? It is taken in when the player is there.
     bool OfAnotherSite(uint32_t id, XP::Point at) const {
+        if (m_sites.empty() || m_logbook) return false;
+        // Of one whose detonator is not seen yet (the plugin was turned on with its chain placed):
+        // it is among the remnants of that one, out of reach of what is here.
+        if (const float own = SiteDistance(static_cast<size_t>(m_site), at); own > m_link * 1.05f)
+            for (const XP::Group& g : m_groups)
+                if (g.sites.empty() && !g.Alone())
+                    for (const XP::Spot& s : g.spots)
+                        if (XP::Dist(s.at, at) < own) return true;
         if (m_sites.size() < 2) return false;
         size_t nearest = 0;
         for (size_t i = 0; i < m_sites.size(); ++i) {
@@ -2695,6 +2731,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.8.3",
+    "0.8.4",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

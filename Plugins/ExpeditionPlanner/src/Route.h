@@ -131,12 +131,21 @@ public:
         return Result();
     }
 
+    // Charges of a route that are to be placed again: they stood where the player had put them,
+    // which may be a place that allows no error. Each is moved to where it may be missed by more.
+    void Reseat(Route& route, const std::vector<size_t>& charges) {
+        TakeLive();
+        const std::vector<int> chargeOf = ChargeOf(route);
+        for (size_t c : charges) SettleOne(route, c, chargeOf);
+        for (size_t c = 0; c < route.charges.size(); ++c)
+            if (!route.charges[c].placed && (std::find(charges.begin(), charges.end(), c) != charges.end() || (c > 0 && std::find(charges.begin(), charges.end(), c - 1) != charges.end()))) {
+                route.charges[c].wire.clear();
+                WireLength(m_in.walkable, c ? route.charges[c - 1].at : m_in.detonator, route.charges[c].at, m_in.link + 1.0f, &route.charges[c].wire);
+            }
+    }
+
     void Begin() {
-        m_n = (std::min)(static_cast<int>(m_in.remnants.size()), 30);
-        m_live.assign(static_cast<size_t>(m_n), 0);
-        for (int i = 0; i < m_n; ++i)
-            m_live[static_cast<size_t>(i)] = !(i < static_cast<int>(m_in.spent.size()) && m_in.spent[static_cast<size_t>(i)]) &&
-                                             !m_in.remnants[static_cast<size_t>(i)].options.empty();
+        TakeLive();
         LayWire();
         m_states.clear();
         m_best.clear();
@@ -755,36 +764,52 @@ private:
     // blast: set a few cells off it misses. Each charge is moved, as far as its two wires allow,
     // to where it may be missed by more.
     void Settle(Route& route) const {
-        std::vector<int> chargeOf(static_cast<size_t>(m_n), -1);
-        for (size_t c = 0; c < route.charges.size(); ++c)
-            for (int r : route.charges[c].remnants) chargeOf[static_cast<size_t>(r)] = static_cast<int>(c);
+        const std::vector<int> chargeOf = ChargeOf(route);
         for (int pass = 0; pass < 3; ++pass)
-            for (size_t c = 0; c < route.charges.size(); ++c) {
-                ChargePlan& charge = route.charges[c];
-                charge.room = RoomAt(c, charge.at, chargeOf);
-                if (charge.placed) continue;
-                const Point before = c ? route.charges[c - 1].at : m_in.detonator;
-                for (float step = 6.0f; step >= 1.5f && charge.room < kMostRoom;) {
-                    Point best = charge.at;
-                    float bestRoom = charge.room + 0.25f;
-                    for (int k = 0; k < 8; ++k) {
-                        const float a = 0.785398f * static_cast<float>(k);
-                        Point p{ charge.at.x + std::cos(a) * step, charge.at.y + std::sin(a) * step };
-                        if (!Snap(p)) continue;
-                        const float room = RoomAt(c, p, chargeOf);
-                        if (room <= bestRoom || Avoided(p) > charge.avoided || !Holds(before, p)) continue;
-                        if (c + 1 < route.charges.size() && !Holds(p, route.charges[c + 1].at)) continue;
-                        best = p;
-                        bestRoom = room;
-                    }
-                    if (bestRoom > charge.room + 0.25f) {
-                        charge.at = best;
-                        charge.room = bestRoom;
-                    } else {
-                        step *= 0.5f;
-                    }
-                }
+            for (size_t c = 0; c < route.charges.size(); ++c) SettleOne(route, c, chargeOf);
+    }
+
+    // Which charge of the route sets each remnant off (-1: none).
+    std::vector<int> ChargeOf(const Route& route) const {
+        std::vector<int> out(static_cast<size_t>(m_n), -1);
+        for (size_t c = 0; c < route.charges.size(); ++c)
+            for (int r : route.charges[c].remnants) out[static_cast<size_t>(r)] = static_cast<int>(c);
+        return out;
+    }
+
+    void TakeLive() {
+        m_n = (std::min)(static_cast<int>(m_in.remnants.size()), 30);
+        m_live.assign(static_cast<size_t>(m_n), 0);
+        for (int i = 0; i < m_n; ++i)
+            m_live[static_cast<size_t>(i)] = !(i < static_cast<int>(m_in.spent.size()) && m_in.spent[static_cast<size_t>(i)]) &&
+                                             !m_in.remnants[static_cast<size_t>(i)].options.empty();
+    }
+
+    void SettleOne(Route& route, size_t c, const std::vector<int>& chargeOf) const {
+        ChargePlan& charge = route.charges[c];
+        charge.room = RoomAt(c, charge.at, chargeOf);
+        if (charge.placed) return;
+        const Point before = c ? route.charges[c - 1].at : m_in.detonator;
+        for (float step = 6.0f; step >= 1.5f && charge.room < kMostRoom;) {
+            Point best = charge.at;
+            float bestRoom = charge.room + 0.25f;
+            for (int k = 0; k < 8; ++k) {
+                const float a = 0.785398f * static_cast<float>(k);
+                Point p{ charge.at.x + std::cos(a) * step, charge.at.y + std::sin(a) * step };
+                if (!Snap(p)) continue;
+                const float room = RoomAt(c, p, chargeOf);
+                if (room <= bestRoom || Avoided(p) > charge.avoided || !Holds(before, p)) continue;
+                if (c + 1 < route.charges.size() && !Holds(p, route.charges[c + 1].at)) continue;
+                best = p;
+                bestRoom = room;
             }
+            if (bestRoom > charge.room + 0.25f) {
+                charge.at = best;
+                charge.room = bestRoom;
+            } else {
+                step *= 0.5f;
+            }
+        }
     }
 
     Route Build(size_t best) const {

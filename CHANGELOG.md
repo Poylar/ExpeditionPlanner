@@ -1,9 +1,11 @@
-## 0.8.3
+## 0.8.4
 
-- Исправлено: когда заряды уже стояли, плагин мог посоветовать рецепты рун хуже прежних, хотя заряды накрывали те же ремнанты. Теперь рецепты для них перебираются так же, как до расстановки, и совет от самих зарядов не ухудшается.
-- Если до ремнанта достаёт более ранний заряд цепочки, план считает, что он сработает от него, как в игре. Раньше он мог приписать ремнант к последнему заряду.
+- Напоминание: когда экспедиция взорвана, а на карте осталась ещё одна невзорванная, об этом говорит первая строка окна.
+- Если снять заряд, план больше не просит поставить его ровно туда же, где он стоял: точка ищется заново, с запасом на промах.
+- Исправлено: если плагин включили или обновили посреди карты, уже стоящие заряды второй экспедиции могли достаться первой.
 
 ---
 
-- Fixed: with charges already placed, the plugin could advise worse recipes than before, though the charges reached the same remnants. Their recipes are now searched as they are before placing, so placing the charges does not make the advice worse.
-- A remnant that an earlier charge of the chain reaches is planned to go off with that one, as in the game. Before, it could be counted for the last charge.
+- A reminder: when an expedition is blown up and another one on the map is not, the first line of the window says so.
+- When a charge is taken back, the plan no longer asks for the very spot it stood on: the spot is looked for anew, with room for error.
+- Fixed: with the plugin turned on or updated in the middle of a map, charges of the second expedition that were already placed could go to the first.

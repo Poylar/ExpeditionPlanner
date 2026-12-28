@@ -84,5 +84,6 @@
   "panel_alone_reroll": "reroll: a random recipe is better in {share} cases of 100",
   "map_other": "Expedition: {count}",
   "map_alone": "Alone",
-  "panel_skipped_shared": "Outside this chain: {count}. The expedition beside it may take them"
+  "panel_skipped_shared": "Outside this chain: {count}. The expedition beside it may take them",
+  "panel_unfired": "Do not leave yet: expeditions on this map not blown up: {count}"
 }

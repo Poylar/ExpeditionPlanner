@@ -45,6 +45,7 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "panel_skipped_shared", "Outside this chain: {count}. The expedition beside it may take them" },
     { "panel_summary", "In the chain: {count} of {total} remnants; charges to place: {charges}" },
     { "panel_title", "Expedition Planner" },
+    { "panel_unfired", "Do not leave yet: expeditions on this map not blown up: {count}" },
     { "panel_unsure", "rerolled, recipe not known" },
     { "panel_which", "Reading the recipe from the game. Should this stay, click the one the remnant shows" },
     { "panel_wisps", "A wisp trap is inside the blast of charge {charges}: no way around it was found" },

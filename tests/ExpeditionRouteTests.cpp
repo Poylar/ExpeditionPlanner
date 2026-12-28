@@ -401,6 +401,24 @@ static void TestPlacedRecipes() {
     CHECK(paired > 20);
 }
 
+// A charge taken back is not asked for on the very spot it stood on when that allows no error.
+static void TestReseat() {
+    RouteInput in = Input({ Rem(1, 60.0f, 0.0f, { 0 }, { R({ "Sky", "Earth" }) }), Rem(2, 110.0f, 0.0f, { 0 }, { R({ "Life", "Ward" }) }) }, 2);
+    in.radius = 30.0f;
+    in.link = 90.5f;
+    in.placed = { { 85.0f, 15.5f } };   // both at 29.4 cells: half a cell to spare
+    in.charges = 1;
+    Route route = PlanRoute(in);
+    CHECK(route.charges.size() == 1u && route.charges[0].remnants.size() == 2u && route.charges[0].room < 1.0f);
+    in.placed.clear();
+    in.charges = 2;
+    route.charges[0].placed = false;
+    RoutePlanner(in).Reseat(route, { 0 });
+    CHECK(route.charges[0].room > 4.0f);
+    CHECK(Dist(in.detonator, route.charges[0].at) <= in.link && !route.charges[0].wire.empty());
+    for (const Remnant& r : in.remnants) CHECK(Dist(route.charges[0].at, { r.x, r.y }) <= in.radius - 4.0f);
+}
+
 static void TestRecordedLogbook(const char* tableFile, const char* groundFile) {
     RecipeTable table;
     if (!tableFile || !table.LoadFile(tableFile)) {
@@ -737,6 +755,7 @@ int main(int argc, char** argv) {
     TestAvoid();
     TestSlices();
     TestPlacedRecipes();
+    TestReseat();
     TestRecordedLogbook(argc > 1 ? argv[1] : nullptr, argc > 2 ? argv[2] : nullptr);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
