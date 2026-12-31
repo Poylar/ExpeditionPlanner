@@ -70,9 +70,10 @@ constexpr double kIconsEverySec = 0.5;         // the runes their icons show
 constexpr int kIconSearchPointers = 8;         // of an icon looked behind in a walk, till the place of the picture is found
 constexpr int kIconSearchRounds = 4;           // ... whole searches before it is given up
 constexpr float kPanelReachCells = 80.0f;      // the recipe window is opened from beside its remnant
-constexpr double kPanelSliceSec = 0.0015;      // of looking for it, a frame
+constexpr double kPanelSliceSec = 0.0025;      // of looking for it, a frame
 constexpr double kDisagreeSec = 5.0;           // the game takes its marks off while a charge is being placed
 constexpr double kModsEverySec = 2.0;
+constexpr float kPanelTieCells = 20.0f;        // of two remnants that fit the window alike the one nearer by this much is meant
 constexpr double kPanelEverySec = 0.15;        // reading the recipe window while it is open
 constexpr float kLogbookLink = 108.0f, kLogbookRadius = 36.5f;   // measured (tests/fixtures)
 constexpr float kMapLink = 90.5f, kMapRadius = 30.0f;            // the game took 90.2 and 29.6 on a map; the most is not known
@@ -245,6 +246,9 @@ public:
                 Tip(I18n::Tr("settings_tier_tip"));
             }
         }
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+        replan |= ImGui::SliderInt(I18n::TrId("settings_finale"), &m_weights.finale, 0, 5, "x%d", ImGuiSliderFlags_AlwaysClamp);
+        Tip(I18n::Tr("settings_finale_tip"));
         if (ImGui::TreeNode(I18n::TrId("settings_rune_tiers"))) {
             Hint(I18n::Tr("settings_rune_tiers_hint"));
             const char* names[XP::kTierCount] = { I18n::Tr("tier_ss"), I18n::Tr("tier_s"), I18n::Tr("tier_a"),
@@ -946,6 +950,7 @@ private:
         const PluginSDK::UiService& ui = ctx()->Ui;
         m_panelOf = 0;
         m_panelRow = 0;
+        m_panelUnsure = false;
         if (!m_panel.Open(ui)) {
             m_panelTold.clear();
             return;
@@ -964,8 +969,8 @@ private:
             int n = 0;
             for (const XP::RecipePanel::Row& row : rows) n += OptionOf(r, row) >= 0 ? 1 : 0;
             if (n == 0 || n < most) continue;
-            tie = n == most;   // two that fit alike: which one the window is of is not certain
-            if (tie && d >= nearest) continue;
+            tie = n == most && std::abs(d - nearest) < kPanelTieCells;   // two that fit alike and are as near: which one the window is of is not certain
+            if (n == most && d >= nearest) continue;
             most = n;
             nearest = d;
             whose = &r;
@@ -975,10 +980,14 @@ private:
             m_panelTold = told;
             std::string texts;
             for (size_t i = 0; i < rows.size() && i < 20; ++i) texts += (i ? "; " : "") + rows[i].text + "/" + EP::Num(rows[i].runes) + (rows[i].shown.empty() ? "?" : "");
-            Line("PANEL", { { "id", EP::Num(whose ? whose->id : 0) }, { "fit", EP::Num(most) }, { "tie", tie ? "1" : "0" }, { "rows", EP::Num(static_cast<long long>(rows.size())) }, { "list", texts } });
+            Line("PANEL", { { "id", EP::Num(whose ? whose->id : 0) }, { "fit", EP::Num(most) }, { "away", EP::Fixed(whose ? nearest : -1.0f, 1) }, { "tie", tie ? "1" : "0" }, { "rows", EP::Num(static_cast<long long>(rows.size())) }, { "list", texts } });
         }
         if (!whose) return;
-        if (tie && !SameWanted(rows, most)) return;
+        m_panelUnsure = tie && !SameWanted(rows, most);
+        if (m_panelUnsure) {
+            m_panelOf = whose->id;
+            return;
+        }
         m_panelOf = whose->id;
         if (whose->rerolled) {
             // Held to one recipe: when the window offers only one, that is it.
@@ -1073,12 +1082,17 @@ private:
     // to; above the list, whether the remnant is better rerolled or not in the chain at all.
     void DrawPanelHint() {
         const PluginSDK::UiService& ui = ctx()->Ui;
-        if (Waiting() && !m_panel.List())
+        if (Waiting() && !m_panel.Open(ui))
             for (const auto& [id, r] : m_remnants)
                 if (XP::Dist(r.at, m_player) <= kPanelReachCells) {
                     // The host may give the title in another language than the game is played in.
                     if (m_panelTitles.empty()) m_panelTitles = { "Runeshape Combinations", XP::RecipePanel::Trim(ctx()->Lang.GameString("AreaRewardRunicInscriptions")) };
                     m_panel.Search(ui, m_panelTitles, RuneReader(), Now(), &Now, kPanelSliceSec);
+                    if (m_panel.Place() != m_panelPlace) {   // kept for the next session
+                        m_panelPlace = m_panel.Place();
+                        WriteSettings();
+                        Line("PLACE", { { "way", m_panelPlace } });
+                    }
                     // Each outcome once an area, and again when much more was on screen (a window that was not known for what it is).
                     if (*m_panel.outcome && (m_searchTold != m_panel.outcome || m_panel.walked > m_mostWalked + 100)) {
                         m_searchTold = m_panel.outcome;
@@ -1114,13 +1128,21 @@ private:
         if (m_panelRow && ui.IsVisible(m_panelRow) && ui.ComputeScreenRect(m_panelRow, x, y, w, h)) {
             const float a = (std::max)(y, y0), b = (std::min)(y + h, y1);
             if (b - a >= h * 0.5f) {
-                dl->AddRectFilled(ImVec2((std::max)(x, x0), a), ImVec2((std::min)(x + w, x1), b), RouteColor(0.18f), 4.0f);
-                dl->AddRect(ImVec2((std::max)(x, x0), a), ImVec2((std::min)(x + w, x1), b), kEdge, 4.0f, 0, 6.0f);
-                dl->AddRect(ImVec2((std::max)(x, x0), a), ImVec2((std::min)(x + w, x1), b), gold, 4.0f, 0, 3.0f);
-            } else if (y + h * 0.5f < y0 + (y1 - y0) * 0.5f) {
-                dl->AddTriangleFilled(ImVec2(mid, y0 + 4.0f), ImVec2(mid - 14.0f, y0 + 26.0f), ImVec2(mid + 14.0f, y0 + 26.0f), gold);
-            } else {
-                dl->AddTriangleFilled(ImVec2(mid, y1 - 4.0f), ImVec2(mid + 14.0f, y1 - 26.0f), ImVec2(mid - 14.0f, y1 - 26.0f), gold);
+                // Beside the row, never over it: its runes stay readable.
+                const float m = (a + b) * 0.5f, half = std::clamp((b - a) * 0.3f, 8.0f, 16.0f);
+                for (const float side : { -1.0f, 1.0f }) {
+                    const float edge = side < 0.0f ? (std::max)(x, x0) - 3.0f : (std::min)(x + w, x1) + 3.0f;
+                    const ImVec2 tip(edge + side * 5.0f, m), up(edge + side * (5.0f + half * 1.5f), m + side * half), down(up.x, m - side * half);   // one way round on both sides: the outline needs it
+                    dl->AddLine(ImVec2(edge, a + 2.0f), ImVec2(edge, b - 2.0f), kEdge, 5.0f);
+                    dl->AddLine(ImVec2(edge, a + 3.0f), ImVec2(edge, b - 3.0f), gold, 3.0f);
+                    dl->AddTriangle(tip, up, down, kEdge, 4.0f);
+                    dl->AddTriangleFilled(tip, up, down, gold);
+                }
+            } else {   // scrolled out of sight: beside the list's end where it is
+                const bool above = y + h * 0.5f < y0 + (y1 - y0) * 0.5f;
+                const float px = x1 + 20.0f, tipY = above ? y0 + 4.0f : y1 - 4.0f, baseY = above ? y0 + 26.0f : y1 - 26.0f;
+                dl->AddTriangle(ImVec2(px, tipY), ImVec2(px - 14.0f, baseY), ImVec2(px + 14.0f, baseY), kEdge, 4.0f);
+                dl->AddTriangleFilled(ImVec2(px, tipY), ImVec2(px - 14.0f, baseY), ImVec2(px + 14.0f, baseY), gold);
             }
         }
         std::string text;
@@ -1134,6 +1156,7 @@ private:
         if (m_hasRoute && !inChain && Mine(m_panelOf)) text = I18n::Tr("hint_outside");
         for (const Alone& a : m_alone)
             if (a.rem.id == m_panelOf && a.outlook.Advised()) text = I18n::TrF("hint_reroll", { { "share", Fmt("%.0f", a.outlook.better * 100.0) } });
+        if (m_panelUnsure) text = I18n::Tr("hint_twins");
         if (text.empty()) return;
         const ImVec2 size = ImGui::CalcTextSize(text.c_str());
         PluginUi::TextOutlined(dl, ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(mid - size.x * 0.5f, (std::max)(0.0f, y0 - size.y - 6.0f)),
@@ -1417,6 +1440,7 @@ private:
         h.Add(static_cast<long long>(in.avoid.size()));
         h.Add(in.weights.percent.data(), sizeof(in.weights.percent));
         h.Add(in.weights.tier.data(), sizeof(in.weights.tier));
+        h.Add(static_cast<long long>(in.weights.finale));
         for (size_t i = 0; i < in.remnants.size(); ++i) {
             const XP::Remnant& r = in.remnants[i];
             h.Add(static_cast<long long>(r.id));
@@ -1657,6 +1681,7 @@ private:
                        { "chain", EP::Num(static_cast<long long>(m_route.remnants.size())) },
                        { "toplace", EP::Num(m_route.toPlace) },
                        { "worth", EP::Fixed(m_route.worth, 1) },
+                       { "finale", EP::Num(m_shown.weights.finale) },
                        { "wisps", EP::Num(m_route.avoided) },
                        { "ways", EP::Num(m_ways ? static_cast<long long>(m_ways->ways.size()) : 0) },
                        { "ms", EP::Fixed(m_planMs, 1) } });
@@ -2374,6 +2399,7 @@ private:
             h.Add(static_cast<long long>(a.rem.options.size()));
             h.Add(m_weights.percent.data(), sizeof(m_weights.percent));
             h.Add(m_weights.tier.data(), sizeof(m_weights.tier));
+            h.Add(static_cast<long long>(m_weights.finale));
             a.key = h.h;
             const auto known = std::find_if(m_alone.begin(), m_alone.end(), [&](const Alone& x) { return x.key == a.key; });
             if (known != m_alone.end()) {
@@ -2540,6 +2566,11 @@ private:
             else if (key == "RouteColor")
                 for (int c = 0; c < 3; ++c) m_routeColor[c] = static_cast<float>((value >> (16 - 8 * c)) & 255) / 255.0f;
             else if (key == "ShowHint") m_showHint = value != 0;
+            else if (key == "Finale") m_weights.finale = std::clamp(value, 0, 5);
+            else if (key == "PanelPlace") {
+                m_panelPlace = line.substr(eq + 1);
+                m_panel.SetPlace(m_panelPlace);
+            }
             else if (key == "AvoidWisps") m_avoidWisps = value != 0;
             else if (key == "LinkAdjust") m_linkAdjust = std::clamp(value, -30, 60);
             else if (key == "RadiusAdjust") m_radiusAdjust = std::clamp(value, -30, 60);
@@ -2566,6 +2597,7 @@ private:
         for (float c : m_routeColor) rgb = rgb * 256 + std::clamp(static_cast<int>(std::lround(c * 255.0f)), 0, 255);
         out << "RouteColor=" << rgb << "\n";
         out << "ShowHint=" << (m_showHint ? 1 : 0) << "\n";
+        out << "Finale=" << m_weights.finale << "\nPanelPlace=" << m_panelPlace << "\n";
         out << "AvoidWisps=" << (m_avoidWisps ? 1 : 0) << "\n";
         for (int t = 0; t < XP::kTierCount; ++t) out << "TierPercent" << t << "=" << m_weights.percent[static_cast<size_t>(t)] << "\n";
         for (int r = 0; r < XP::kRuneCount; ++r) out << "Rune." << XP::kRuneNames[static_cast<size_t>(r)] << "=" << m_weights.tier[static_cast<size_t>(r)] << "\n";
@@ -2652,6 +2684,8 @@ private:
     std::string m_labelsTold = "-";
     size_t m_samplesTold = 0;
     uintptr_t m_labelBox = 0;                            // the element that holds the labels
+    std::string m_panelPlace;                            // where it was found, for the next session
+    bool m_panelUnsure = false;                          // two remnants fit what it shows alike
     XP::RecipePanel m_panel;                             // the game's window with a remnant's recipes
     uint32_t m_panelOf = 0;                              // the remnant it is open for (0: closed, or not known)
     uintptr_t m_panelRow = 0;                            // the row the plan wants
@@ -2731,6 +2765,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) {
 POEFIXER_PLUGIN_INFO(
     "ExpeditionPlanner",
     "Expedition Planner",
-    "0.8.4",
+    "0.9.0",
     "Alex D.",
     "Plans the explosive chain of an Expedition: the order of the remnants and the recipe of each that carry the best runes furthest, the route on the map and where to place the next charge.")

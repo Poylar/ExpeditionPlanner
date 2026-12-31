@@ -76,6 +76,12 @@ private:
         int pass = 0;
     };
 
+    static int Most(const Drawn& d) {
+        int most = 0;
+        for (const Recipe* r : d.options) most = (std::max)(most, r->Size());
+        return most;
+    }
+
     uint32_t Next(size_t below) {
         m_seed = m_seed * 1103515245u + 12345u;
         return (m_seed >> 8) % static_cast<uint32_t>(below);
@@ -93,12 +99,16 @@ private:
         double worth = 0.0;
         RuneMask carried = 0;
         while (!left.empty()) {
-            const double waves = static_cast<double>(left.size() - 1) * 3.0;   // still ahead, roughly
+            const bool closing = left.size() == 1;
+            const double waves = static_cast<double>(left.size() - 1) * 3.0 + (closing ? 0.0 : m_weights.finale * 4.0);   // still ahead, roughly
             double best = -1.0, bestWorth = 0.0;
             size_t which = 0;
             RuneMask passes = 0;
+            size_t biggest = 0;   // kept for the end
+            for (size_t i = 1; i < left.size(); ++i) biggest = Most(left[i]) > Most(left[biggest]) ? i : biggest;
             for (size_t i = 0; i < left.size(); ++i)
                 for (const Recipe* r : left[i].options) {
+                    if (!closing && m_weights.finale > 0 && i == biggest) break;
                     const RuneMask pass = left[i].pass < r->Size() ? Bit(r->runes[static_cast<size_t>(left[i].pass)]) : 0;
                     const double own = RemnantWorth(*r, carried, m_weights);
                     const double value = own + waves * (m_weights.Worth(carried | pass) - m_weights.Worth(carried));
@@ -108,7 +118,7 @@ private:
                     which = i;
                     passes = pass;
                 }
-            worth += bestWorth;
+            worth += bestWorth * (closing ? 1.0 + m_weights.finale : 1.0);
             carried |= passes;
             left.erase(left.begin() + static_cast<std::ptrdiff_t>(which));
         }

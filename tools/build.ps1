@@ -22,10 +22,12 @@ call "$vs\VC\Auxiliary\Build\vcvars64.bat" >nul
 cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /I Plugins\ExpeditionPlanner\src /I tests tests\ExpeditionProbeTests.cpp /Fox64\tests\ /Fe:x64\tests\ExpeditionProbeTests.exe || exit /b 1
 cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /I Plugins\ExpeditionPlanner\src /I tests tests\ExpeditionRuneTests.cpp /Fox64\tests\ /Fe:x64\tests\ExpeditionRuneTests.exe || exit /b 1
 cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /I Plugins\ExpeditionPlanner\src /I tests tests\ExpeditionRouteTests.cpp /Fox64\tests\ /Fe:x64\tests\ExpeditionRouteTests.exe || exit /b 1
+cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /I Plugins\ExpeditionPlanner\src /I tests /D_CRT_SECURE_NO_WARNINGS tests\ExpeditionPanelTests.cpp /Fox64\tests\ /Fe:x64\tests\ExpeditionPanelTests.exe || exit /b 1
 "@ | Set-Content -Encoding ascii $bat
 cmd /c $bat; Test-Exit 'test build'
 & "$out\ExpeditionProbeTests.exe" $out; Test-Exit 'log test'
 & "$out\ExpeditionRuneTests.exe"; Test-Exit 'rune test'
+& "$out\ExpeditionPanelTests.exe"; Test-Exit 'window test'
 # With POE2Fixer's recipe table (and a recorded walkable grid) as arguments it tests more; neither is in this repository.
 & "$out\ExpeditionRouteTests.exe"; Test-Exit 'route test'
 

@@ -13,7 +13,9 @@
 //
 // What a chain is worth is the player's own rule of thumb made a number: every rune on a monster
 // multiplies what that monster is worth by its tier's factor, so the best runes should be passed
-// on first and the remnant with the most waves should come last.
+// on first and the remnant with the most waves should come last. Every remnant's waves get to that
+// only in part: a chain that spreads its runes over many small remnants can add up to as much. So
+// what the chain closes with, its biggest and best pack, counts again (Weights::finale).
 #pragma once
 
 #include <algorithm>
@@ -71,6 +73,7 @@ enum Tier : int { kTierSS = 0, kTierS, kTierA, kTierB, kTierC, kTierNone, kTierC
 struct Weights {
     std::array<int, kTierCount> percent{ 300, 50, 30, 15, 5, 0 };   // the best tier so that it is worth passing on first (tests/ExpeditionRouteTests.cpp)
     std::array<int, kRuneCount> tier{};
+    int finale = 0;   // how many times more the remnant that closes the chain counts
 
     double Factor(int rune) const {
         if (rune < 0 || rune >= kRuneCount) return 1.0;
@@ -98,6 +101,7 @@ inline Weights DefaultWeights() {
     set({ "Power", "Death", "Bond" }, kTierS);
     set({ "Opulent" }, kTierSS);
     set({ "Bait" }, kTierNone);
+    w.finale = 2;
     return w;
 }
 
@@ -163,7 +167,7 @@ struct RemnantResult {
 struct Outcome {
     std::vector<RemnantResult> remnants;   // in blast order
     RuneMask carried = 0;                  // after the last blast
-    double worth = 0.0;
+    double worth = 0.0;                    // of all of them, the best of the last blast counted again
 };
 
 // A remnant's waves under the runes passed on to it.
@@ -205,6 +209,10 @@ inline Outcome Simulate(const std::vector<Remnant>& remnants, const std::vector<
         out.carried |= together;
         ++index;
     }
+    double closing = 0.0;
+    for (const RemnantResult& r : out.remnants)
+        if (r.blast == out.remnants.back().blast) closing = (std::max)(closing, r.worth);
+    out.worth += weights.finale * closing;
     return out;
 }
 
@@ -261,8 +269,9 @@ private:
             const Remnant& r = m_remnants[static_cast<size_t>(i)];
             for (int o = 0; o < static_cast<int>(r.options.size()); ++o) {
                 const Recipe& recipe = r.options[static_cast<size_t>(o)];
-                const double worth = RemnantWorth(recipe, carried, m_weights) +
-                                     Next(used | (1u << i), carried | r.PassedOn(recipe), depth + 1).worth;
+                const double own = RemnantWorth(recipe, carried, m_weights);
+                const double rest = Next(used | (1u << i), carried | r.PassedOn(recipe), depth + 1).worth;
+                const double worth = own + (rest > 0.0 ? rest : m_weights.finale * own);
                 if (worth > best.worth) {
                     best.worth = worth;
                     best.pick = { i, o };

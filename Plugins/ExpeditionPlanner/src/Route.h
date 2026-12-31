@@ -162,6 +162,7 @@ public:
             State s = start;
             s.carried = choice.carried;
             s.worth = choice.worth;
+            s.closing = choice.closing;
             s.promise = Net(s) + Ahead(s.mask, -1) * m_in.weights.Worth(s.carried);
             for (size_t c = 0; c < sets.size(); ++c) {
                 Step step;
@@ -236,7 +237,7 @@ public:
         for (size_t i = 1; i < m_states.size(); ++i) {
             const State& s = m_states[i];
             const State& b = m_states[best];
-            if (Net(s) > Net(b) + 1e-9 || (std::abs(Net(s) - Net(b)) <= 1e-9 && s.used < b.used)) best = i;
+            if (Closed(s) > Closed(b) + 1e-9 || (std::abs(Closed(s) - Closed(b)) <= 1e-9 && s.used < b.used)) best = i;
         }
         return Build(best);
     }
@@ -261,8 +262,8 @@ public:
     }
 
 private:
-    static constexpr size_t kMaxStates = 80000;
-    static constexpr size_t kBeam = 1000;        // chains of one length that are grown further
+    static constexpr size_t kMaxStates = 160000;
+    static constexpr size_t kBeam = 2000;        // chains of one length that are grown further
     static constexpr float kMostRoom = 10.0f;    // more than this is not asked of a player's hand
     static constexpr size_t kMostWays = 20000;
     static constexpr size_t kStarts = 8;         // choices of recipes for the placed charges to go on from
@@ -286,6 +287,7 @@ private:
         int edges = 0;            // remnants at the edge of a blast
         RuneMask carried = 0;
         double worth = 0.0;
+        double closing = 0.0;     // the best remnant of the last blast: should the chain end here, it counts again
         double promise = 0.0;     // worth, and what the carried runes add to the waves ahead
         int last = -1;            // the remnant its last leg was for
         int parent = -1;
@@ -327,16 +329,20 @@ private:
     // A remnant at the edge of a blast is a risk: it costs a little.
     double Net(const State& s) const { return s.worth - s.avoided * m_in.avoidCost - s.edges * 3.0; }
 
+    // ... and what it is worth when it ends here.
+    double Closed(const State& s) const { return Net(s) + m_in.weights.finale * s.closing; }
+
     // What is still ahead of a chain, for weighing a rune that is passed on against one that is not.
     double Ahead(uint32_t mask, int except) const {
-        double waves = 0.0;
+        double waves = 0.0, biggest = 0.0;
         for (int j = 0; j < m_n; ++j) {
             if (!m_live[static_cast<size_t>(j)] || j == except || (mask & (1u << j))) continue;
             int most = 1;
             for (const Recipe& r : m_in.remnants[static_cast<size_t>(j)].options) most = (std::max)(most, r.Waves());
             waves += most;
+            biggest = (std::max)(biggest, static_cast<double>(most));
         }
-        return waves * 0.7;   // not all of it will be reached
+        return waves * 0.7 + m_in.weights.finale * biggest;   // not all of it will be reached; the biggest is to close the chain
     }
 
     // The recipes of a remnant, best first: its own waves now, and what its passed-on runes add
@@ -380,6 +386,7 @@ private:
     struct Choice {
         RuneMask carried = 0;       // after the last blast
         double worth = 0.0;
+        double closing = 0.0;       // see State
         double promise = 0.0;
         std::vector<Blast> blasts;
     };
@@ -401,6 +408,9 @@ private:
     std::vector<Choice> Choices(const std::vector<std::vector<int>>& sets, size_t most) const {
         std::vector<Choice> now(1);
         uint32_t mask = 0;
+        const std::vector<int>* final = nullptr;   // the blast the chain ends with
+        if (most == 1)
+            for (const std::vector<int>& set : sets) final = set.empty() ? final : &set;
         for (const std::vector<int>& set : sets) {
             if (set.empty()) {
                 for (Choice& c : now) c.blasts.emplace_back();
@@ -435,7 +445,7 @@ private:
                         together |= pass[i];
                         blast.push_back({ set[i], option });
                     }
-                    double worth = from.worth;
+                    double worth = from.worth, closing = 0.0;
                     for (size_t i = 0; i < set.size(); ++i) {
                         RuneMask carried = from.carried;
                         for (size_t o = 0; o < set.size(); ++o)
@@ -452,11 +462,14 @@ private:
                                 blast[i].option = o;
                             }
                         worth += best;
+                        closing = (std::max)(closing, best);
                     }
+                    const double value = worth + (&set == final ? m_in.weights.finale * closing : 0.0);
                     Choice& kept = next[from.carried | together];
-                    if (!kept.blasts.empty() && kept.worth >= worth - 1e-9) continue;
+                    if (!kept.blasts.empty() && kept.worth + (&set == final ? m_in.weights.finale * kept.closing : 0.0) >= value - 1e-9) continue;
                     kept.carried = from.carried | together;
                     kept.worth = worth;
+                    kept.closing = closing;
                     kept.promise = worth + ahead * m_in.weights.Worth(kept.carried);
                     kept.blasts = from.blasts;
                     kept.blasts.push_back(std::move(blast));
@@ -468,14 +481,14 @@ private:
             std::vector<Choice> useful;
             for (Choice& c : now) {
                 bool beaten = false;
-                for (const Choice& u : useful) beaten = beaten || ((u.carried & c.carried) == c.carried && u.worth >= c.worth);
+                if (&set != final) for (const Choice& u : useful) beaten = beaten || ((u.carried & c.carried) == c.carried && u.worth >= c.worth);
                 if (!beaten) useful.push_back(std::move(c));
                 if (useful.size() >= kMostChoices) break;
             }
             now = std::move(useful);
             mask = after;
         }
-        if (most == 1) std::stable_sort(now.begin(), now.end(), [](const Choice& a, const Choice& b) { return a.worth > b.worth; });
+        if (most == 1) std::stable_sort(now.begin(), now.end(), [this](const Choice& a, const Choice& b) { return a.worth + m_in.weights.finale * a.closing > b.worth + m_in.weights.finale * b.closing; });
         if (now.size() > most) now.resize(most);
         return now;
     }
@@ -510,7 +523,9 @@ private:
                     const Remnant& o = m_in.remnants[static_cast<size_t>(other.remnant)];
                     carried |= o.PassedOn(o.options[static_cast<size_t>(other.option)]);
                 }
-            state.worth += RemnantWorth(r.options[static_cast<size_t>(p.option)], carried, m_in.weights);
+            const double own = RemnantWorth(r.options[static_cast<size_t>(p.option)], carried, m_in.weights);
+            state.worth += own;
+            state.closing = &p == &step.picks.front() ? own : (std::max)(state.closing, own);
             state.mask |= 1u << p.remnant;
         }
         state.carried |= together;
@@ -699,8 +714,17 @@ private:
         base.used += static_cast<int>(charges.size());
         base.avoided += Avoided(charges.back());
         base.edges += OnEdge(charges.back(), base.mask, k);
-        const std::vector<int> options = Options(k, base.carried, base.mask);   // a copy: the cache grows below
-        for (int b = 0; b < static_cast<int>(options.size()) && b < kBranches; ++b) {
+        std::vector<int> options = Options(k, base.carried, base.mask);   // a copy: the cache grows below
+        if (static_cast<int>(options.size()) > kBranches) {
+            // The one worth most by itself too: should the chain end here, it is the one to choose.
+            const std::vector<Recipe>& all = m_in.remnants[static_cast<size_t>(k)].options;
+            const auto own = [&](int o) { return RemnantWorth(all[static_cast<size_t>(o)], base.carried, m_in.weights); };
+            const int most = *std::max_element(options.begin(), options.end(), [&](int a, int b) { return own(a) < own(b); });
+            const bool has = std::find(options.begin(), options.begin() + kBranches, most) != options.begin() + kBranches;
+            options.resize(kBranches);
+            if (!has && m_in.weights.finale > 0) options.push_back(most);
+        }
+        for (int b = 0; b < static_cast<int>(options.size()); ++b) {
             State s = base;
             Step last;
             last.at = charges.back();
@@ -715,22 +739,24 @@ private:
     void Keep(State&& s) {
         const Key key{ s.mask, s.last, s.carried };
         auto it = m_best.find(key);
-        bool worthMore = true, cheaper = true;
+        bool worthMore = true, cheaper = true, closes = true;
         if (it != m_best.end()) {
-            const State& rich = m_states[it->second.first];
-            const State& lean = m_states[it->second.second];
+            const State& rich = m_states[it->second.rich];
+            const State& lean = m_states[it->second.lean];
+            closes = m_in.weights.finale > 0 && Closed(s) > Closed(m_states[it->second.end]) + 1e-9;
             worthMore = Net(s) > Net(rich) + 1e-9 || (std::abs(Net(s) - Net(rich)) <= 1e-9 && s.used < rich.used);
             cheaper = s.used < lean.used || (s.used == lean.used && Net(s) > Net(lean) + 1e-9);
-            if (!worthMore && !cheaper) return;
+            if (!worthMore && !cheaper && !closes) return;
         }
         if (m_states.size() >= kMaxStates) return;
         s.promise = Net(s) + Ahead(s.mask, -1) * m_in.weights.Worth(s.carried);
         const size_t index = m_states.size();
         if (it == m_best.end()) {
-            m_best.emplace(key, std::make_pair(index, index));
+            m_best.emplace(key, Best{ index, index, index });
         } else {
-            if (worthMore) it->second.first = index;
-            if (cheaper) it->second.second = index;
+            if (worthMore) it->second.rich = index;
+            if (cheaper) it->second.lean = index;
+            if (closes) it->second.end = index;
         }
         m_layers[static_cast<size_t>(std::popcount(s.mask))].push_back(index);
         m_states.push_back(std::move(s));
@@ -881,7 +907,10 @@ private:
     int m_n = 0;
     std::vector<char> m_live;
     std::vector<State> m_states;
-    std::map<Key, std::pair<size_t, size_t>> m_best;   // worth most, used fewest charges
+    struct Best {
+        size_t rich, lean, end;   // worth most, used fewest charges, worth most should the chain end with it
+    };
+    std::map<Key, Best> m_best;
     mutable std::map<Key, std::vector<int>> m_ranked;
     std::shared_ptr<WireGround> m_ground;
     std::vector<std::vector<size_t>> m_layers;   // the states by how many remnants they set off
